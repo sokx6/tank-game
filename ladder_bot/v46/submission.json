@@ -1,0 +1,5 @@
+{
+  "runtime": "cpp",
+  "entrypoint": "main.cpp",
+  "sources": ["ZcyBot.cc", "ZcyDodge.cc", "ZcyPathPlanner.cc", "Vec.cc"]
+}

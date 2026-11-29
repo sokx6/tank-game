@@ -60,4 +60,14 @@ pwsh -File .\ladder_bot\ops\replay\Get-LadderReplay.ps1 `
   -Open
 ```
 
+按相同距离比较系列双方的命中和瞄准机会，可以在回放下载完成后运行以下命令。最后两列分别统计双方装填就绪且看得到对方车体中心的帧，其中分子为考虑单帧转向上限和车体命中半径后仍无法转到目标的帧。
+
+```powershell
+$series = Get-Content -Raw -Encoding utf8 ladder_bot/results/series_3817.json | ConvertFrom-Json
+$replays = @($series.series.games | ForEach-Object {
+    Join-Path 'ladder_bot/results/online_replays' "$($_.match_id).json.gz"
+})
+& .\.venv\Scripts\python.exe ladder_bot/analyze_ladder_replay.py --team-id 80 --close-duel @replays
+```
+
 参数、结果路径和仓库状态见 [`docs/仓库与操作手册.md`](../../docs/仓库与操作手册.md)。规则摘要见 [`docs/比赛规则与计分.md`](../../docs/比赛规则与计分.md)，官方原文保存在 [`docs/reference/official`](../../docs/reference/official/)。

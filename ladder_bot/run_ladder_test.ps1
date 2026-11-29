@@ -818,7 +818,7 @@ while ($true) {
     $submissionState = Invoke-Api -Path '/api/team/submissions'
     $strategy = $submissionState.rank_strategy
     if ([int]$submissionState.pending_final_id -eq $submissionId) {
-        Write-Host "Submission $submissionId will activate when its first series settles."
+        Write-Host "Pending submission $submissionId will be used for this challenge. A qualifying win activates it for defense."
         break
     }
     if ($strategy -and [int]$strategy.id -eq $submissionId) {

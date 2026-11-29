@@ -231,12 +231,77 @@ def print_summary(rows: list[dict[str, Any]], details: bool) -> None:
                 )
 
 
+def center_line_open(a: list[float], b: list[float], game_map: dict[str, Any]) -> bool:
+    """Check the line between the two tank centers against closed wall cells."""
+    width = game_map["width"]
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    for y in range(math.floor(min(a[1], b[1])), math.floor(max(a[1], b[1])) + 1):
+        for x in range(math.floor(min(a[0], b[0])), math.floor(max(a[0], b[0])) + 1):
+            if game_map["grid"][y * width + x] != "1":
+                continue
+            enter, leave = 0.0, 1.0
+            for start, delta, low in ((a[0], dx, x), (a[1], dy, y)):
+                if abs(delta) < 1e-10:
+                    if not low <= start <= low + 1:
+                        enter = 2.0
+                    continue
+                near, far = sorted(((low - start) / delta, (low + 1 - start) / delta))
+                enter, leave = max(enter, near), min(leave, far)
+            if enter <= leave:
+                return False
+    return True
+
+
+def print_close_duel(paths: list[Path], team_id: int) -> None:
+    labels = ("<2", "2-2.5", "2.5-3", "3-4")
+    # shots, hits, loaded with a clear center line, outside one turn's aim
+    totals = [[[0] * 4 for _ in labels] for _ in range(2)]
+    for path in paths:
+        replay = load(path)
+        participants = [replay["match"][side]["id"] for side in ("red", "blue")]
+        ours = participants.index(team_id)
+        frames = {f[0]: f for f in replay["frames"]}
+        rules = replay["rules"]
+        max_turn = rules["turn_rate"] / rules["tick_hz"]
+        for frame in frames.values():
+            tick = frame[0]
+            gap = distance(frame[1], frame[2])
+            if gap >= 4.0:
+                continue
+            band = sum(gap >= threshold for threshold in (2.0, 2.5, 3.0))
+            visible = center_line_open(frame[1], frame[2], replay["map"])
+            for side in (0, 1):
+                values = totals[int(side != ours)][band]
+                tank, opponent = frame[1 + side], frame[2 - side]
+                for event in frame[4]:
+                    if event[:2] == ["fire", side]:
+                        values[0] += 1
+                        values[1] += shot_hit(replay, frames, tick, side, 1-side, event)[0]
+                if tank[5] > 1 or tick + 1 not in frames or not visible:
+                    continue
+                values[2] += 1
+                angle = math.degrees(math.atan2(opponent[1] - tank[1], opponent[0] - tank[0]))
+                angular_radius = math.degrees(math.asin(min(1.0, rules["hit_radius"] / max(gap, 1e-9))))
+                values[3] += abs(math.remainder(angle - tank[2], 360)) > max_turn + angular_radius
+    print("range     team hits/shots   opponent hits/shots   team outside-turn/loaded   opponent outside-turn/loaded")
+    for rows in totals:
+        rows.append([sum(row[n] for row in rows[:3]) for n in range(4)])
+    for label, own, other in zip((*labels, "<3 all"), *totals):
+        print(f"{label:8}  {own[1]}/{own[0]:<13}  {other[1]}/{other[0]:<18}  "
+              f"{own[3]}/{own[2]:<23}  {other[3]}/{other[2]}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("paths", nargs="+", type=Path)
     parser.add_argument("--team-id", type=int, required=True)
     parser.add_argument("--details", action="store_true")
+    parser.add_argument("--close-duel", action="store_true",
+                        help="Compare both teams at the same range, including lost aiming time")
     args = parser.parse_args()
+    if args.close_duel:
+        print_close_duel(args.paths, args.team_id)
+        return
     print_summary([summarize(path, args.team_id) for path in args.paths], args.details)
 
 
