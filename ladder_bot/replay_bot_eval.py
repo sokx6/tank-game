@@ -1,0 +1,192 @@
+"""Replay a recorded match through a native bot and score hypothetical shots."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from seedcup.game.engine import Game
+from seedcup.game.maps import GameMap
+
+from analyze_ladder_replay import SUBSTEPS, cell_x, load, zone_radius
+
+
+def tank_json(tank: list[float], tick_hz: int) -> dict[str, Any]:
+    return {
+        "x": tank[0],
+        "y": tank[1],
+        "heading": tank[2],
+        "hp": tank[3],
+        "alive": bool(tank[4]),
+        "reload": tank[5] / tick_hz,
+    }
+
+
+def firing_pose(
+    game: Game, rules: dict[str, Any], own: list[float], enemy: list[float],
+    next_enemy: list[float], action: dict[str, Any],
+) -> tuple[float, float, float]:
+    """Apply the candidate action for one frame from the observed position."""
+    x, y = own[:2]
+    tick_hz = rules["tick_hz"]
+    angle = math.radians(own[2] + action["turn"] * rules["turn_rate"] / tick_hz)
+    advance = action["forward"] * rules["speed"] / tick_hz
+    nx, ny = x + advance * math.cos(angle), y + advance * math.sin(angle)
+    other = game.tanks[1]
+    other.x, other.y, other.alive = enemy[0], enemy[1], bool(enemy[4])
+    for px, py in ((nx, ny), (nx, y), (x, ny)):
+        if game._free(px, py, other):
+            if next_enemy[4] and math.hypot(px - next_enemy[0], py - next_enemy[1]) < 2 * rules["radius"]:
+                break
+            return px, py, angle
+    return x, y, angle
+
+
+def hypothetical_hit(
+    game_map: GameMap,
+    rules: dict[str, Any],
+    frames: dict[int, list[Any]],
+    tick: int,
+    enemy_side: int,
+    pose: tuple[float, float, float],
+) -> tuple[bool, float]:
+    x, y, angle = pose
+    direction = [math.cos(angle), math.sin(angle)]
+    x += rules["muzzle_offset"] * direction[0]
+    y += rules["muzzle_offset"] * direction[1]
+    step = rules["shell_speed"] / rules["tick_hz"] / SUBSTEPS
+    nearest = float("inf")
+    for offset in range(35):
+        target_frame = frames.get(tick + offset)
+        if target_frame is None:
+            break
+        target = target_frame[1 + enemy_side]
+        if not target[4] and not any(event[0] == "hit" and event[1] == enemy_side for event in target_frame[4]):
+            break
+        for _ in range(SUBSTEPS):
+            x += step * direction[0]
+            y += step * direction[1]
+            if game_map.is_wall(cell_x(x, rules["map"]["width"]), math.floor(y)):
+                return False, nearest
+            gap = math.hypot(x - target[0], y - target[1])
+            nearest = min(nearest, gap)
+            if gap <= rules["hit_radius"]:
+                return True, nearest
+    return False, nearest
+
+
+def evaluate(executable: Path, replay: dict[str, Any], own_side: int, details: bool) -> dict[str, list[int]]:
+    frames = {frame[0]: frame for frame in replay["frames"]}
+    game_map = GameMap.from_dict(replay["map"])
+    game = Game(game_map)
+    rules = replay["rules"]
+    tick_hz = rules["tick_hz"]
+    zone = rules["zone"]
+    start = {
+        "type": "match_start",
+        "map": {
+            "width": replay["map"]["width"],
+            "height": replay["map"]["height"],
+            "grid": game_map.rows(),
+        },
+    }
+    process = subprocess.Popen(
+        [str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        text=True, encoding="utf-8", bufsize=1,
+    )
+    next_shot_tick = 0
+    reload_ticks = round(rules["reload_seconds"] * tick_hz)
+    enemy_side = 1 - own_side
+    by_distance: dict[str, list[int]] = {key: [0, 0] for key in ("0-3", "3-4", "4-5", "5-7", "7+")}
+    try:
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write(json.dumps(start, separators=(",", ":")) + "\n")
+        process.stdin.flush()
+        for frame in replay["frames"]:
+            tick = frame[0]
+            next_frame = frames.get(tick + 1)
+            if next_frame is None:
+                continue
+            own = frame[1 + own_side]
+            enemy = frame[1 + enemy_side]
+            shells = [
+                {"x": shell[0], "y": shell[1], "dx": shell[2], "dy": shell[3],
+                 "mine": int(shell[4]) == own_side}
+                for shell in frame[3]
+            ]
+            enemy_observation = tank_json(enemy, tick_hz)
+            enemy_observation.pop("reload")
+            message = {
+                "type": "obs",
+                "frame": tick,
+                "self": tank_json(own, tick_hz),
+                "enemy": enemy_observation,
+                "zone": {"x": zone["x"], "y": zone["y"], "radius": zone_radius(tick, rules)},
+                "shells": shells,
+            }
+            process.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")
+            process.stdin.flush()
+            action = json.loads(process.stdout.readline())
+            if not action.get("fire") or own[5] > 1 or tick < next_shot_tick:
+                continue
+            next_shot_tick = tick + reload_ticks
+            firing_enemy = next_frame[1 + enemy_side]
+            pose = firing_pose(game, rules, own, enemy, firing_enemy, action)
+            gap = math.hypot(pose[0] - firing_enemy[0], pose[1] - firing_enemy[1])
+            label = "0-3" if gap < 3 else "3-4" if gap < 4 else "4-5" if gap < 5 else "5-7" if gap < 7 else "7+"
+            bucket = by_distance[label]
+            bucket[0] += 1
+            hit, nearest = hypothetical_hit(game_map, rules, frames, tick + 1, enemy_side, pose)
+            bucket[1] += int(hit)
+            if details:
+                print(f"tick={tick + 1} range={gap:.2f} {'HIT' if hit else 'MISS'} nearest={nearest:.2f}")
+        process.stdin.write('{"type":"match_end"}\n')
+        process.stdin.flush()
+    finally:
+        process.stdin.close()
+        process.wait(timeout=5)
+    return by_distance
+
+
+def print_counts(label: str, by_distance: dict[str, list[int]]) -> None:
+    shots = sum(counts[0] for counts in by_distance.values())
+    hits = sum(counts[1] for counts in by_distance.values())
+    print(f"{label}: shots={shots} hypothetical_hits={hits} accuracy={hits / max(1, shots):.1%}")
+    print("distance=" + ", ".join(
+        f"{key}:{value[1]}/{value[0]}={value[1] / max(1, value[0]):.1%}"
+        for key, value in by_distance.items()
+    ))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--executable", type=Path, required=True)
+    parser.add_argument("--replay", type=Path, required=True, nargs="+")
+    parser.add_argument("--side", type=int, choices=(0, 1), default=1)
+    parser.add_argument("--team-id", type=int)
+    parser.add_argument("--details", action="store_true")
+    args = parser.parse_args()
+    aggregate: dict[str, list[int]] = {}
+    for path in args.replay:
+        replay = load(path)
+        match = replay["match"]
+        side = args.side
+        if args.team_id is not None:
+            ids = [int(match[color]["id"]) if match[color]["id"] is not None else None
+                   for color in ("red", "blue")]
+            side = ids.index(args.team_id)
+        counts = evaluate(args.executable, replay, side, args.details)
+        print_counts(path.name, counts)
+        for name, (shots, hits) in counts.items():
+            total = aggregate.setdefault(name, [0, 0])
+            total[0] += shots
+            total[1] += hits
+    print_counts(args.executable.name, aggregate)
+
+
+if __name__ == "__main__":
+    main()

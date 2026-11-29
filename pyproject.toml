@@ -1,0 +1,21 @@
+[project]
+name = "tank-game"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy==2.2.6",
+    "seedcup",
+    "torch==2.12.0",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
+seedcup = { path = "league_training/vendor/seedcup-0.4.3-py3-none-any.whl" }
+
+[[tool.uv.index]]
+url = "https://pypi.org/simple"
+default = true
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"

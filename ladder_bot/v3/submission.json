@@ -1,0 +1,5 @@
+{
+  "runtime": "cpp",
+  "entrypoint": "main.cpp",
+  "sources": ["AgentSmith.cc", "SmithDodge.cc", "AStar.cc", "Vec.cc"]
+}

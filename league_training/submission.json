@@ -1,0 +1,4 @@
+{
+  "runtime": "python",
+  "entrypoint": "league_training/league_bot.py:LeagueBot"
+}

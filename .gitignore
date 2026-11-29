@@ -1,0 +1,25 @@
+# 本地认证与私有说明，禁止提交
+.local/
+docs/private/
+
+# Python 缓存
+__pycache__/
+*.pyc
+.venv/
+
+# 本地评测结果和回放
+/results/
+
+# 本地模型权重和训练快照
+models/*.npz
+models/policy_archive/
+
+# 打包产物
+*.zip
+
+# 本地构建、线上回放和训练输出
+/artifacts/
+/ladder_bot/build/
+/ladder_bot/results/
+/league_training/.cache/
+/league_training/runs/

@@ -1,0 +1,1912 @@
+#include "AgentSmith.h"
+#include "MotionForecast.h"
+#include "LateralForecast.h"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace TankTrouble {
+namespace {
+// SeedCup 2.6, distance units are map cells and time units are observation frames.
+constexpr double TANK_RADIUS = 0.38, HIT_RADIUS = 0.42, MUZZLE = 0.5;
+constexpr double TANK_STEP = 0.25, SHELL_STEP = 0.2;
+constexpr int SUBSTEPS = 6, DODGE_FRAMES = 12;
+constexpr double DEG = 3.14159265358979323846 / 180.0;
+
+double bearing(const Vec& d) { return std::atan2(-d.y(), d.x()) / DEG; }
+double turnToward(double angle, double target) {
+    return std::clamp(std::remainder(angle - target, 360.0) / 18.0, -1.0, 1.0);
+}
+double squared(const Vec& d) { return d * d; }
+}
+
+AgentSmith::AgentSmith(Grid terrain) : grid(std::move(terrain)) { search.init(grid); }
+Vec AgentSmith::unit(double angle) { return Vec(std::cos(angle * DEG), -std::sin(angle * DEG)); }
+bool AgentSmith::wall(int x, int y) const {
+    return y < 0 || y >= int(grid.size()) || x < 0 || x >= int(grid.front().size()) || grid[y][x];
+}
+
+bool AgentSmith::free(const Vec& position, const Vec& other) const {
+    const double x = position.x(), y = position.y();
+    for (int row = std::floor(y - TANK_RADIUS); row <= std::floor(y + TANK_RADIUS); ++row) {
+        for (int col = std::floor(x - TANK_RADIUS); col <= std::floor(x + TANK_RADIUS); ++col) {
+            if (!wall(col, row)) continue;
+            Vec nearest(std::clamp(x, double(col), col + 1.0), std::clamp(y, double(row), row + 1.0));
+            if (squared(position - nearest) < TANK_RADIUS * TANK_RADIUS) return false;
+        }
+    }
+    return squared(position - other) >= 4 * TANK_RADIUS * TANK_RADIUS;
+}
+
+Pose AgentSmith::advance(const Pose& pose, int motion) const {
+    double turn = double(bool(motion & ROTATING_CW)) - double(bool(motion & ROTATING_CCW));
+    return advance(pose, (motion & MOVING_BACKWARD) ? -1.0 : 1.0, turn);
+}
+
+Pose AgentSmith::advance(const Pose& pose, double speed, double turn) const {
+    const double angle = pose.angle - TURN_STEP * turn;
+    const double step = TANK_STEP * speed;
+    Vec direction = unit(angle);
+    Vec target(pose.pos.x() + step * direction.x(), pose.pos.y() + step * direction.y());
+    for (const Vec& p : {target, Vec(target.x(), pose.pos.y()), Vec(pose.pos.x(), target.y())}) {
+        if (free(p)) return {p, angle};
+    }
+    return {pose.pos, angle};
+}
+
+AgentSmith::Path AgentSmith::trace(const Shell& shell, int frames) const {
+    Path path{shell.pos, shell.direction, {}};
+    double x = shell.pos.x(), y = shell.pos.y();
+    for (int s = 0; s < frames * SUBSTEPS; ++s) {
+        x += shell.direction.x() * SHELL_STEP;
+        y += shell.direction.y() * SHELL_STEP;
+        // SDK maps.cell_x resolves grid lines toward the centre, including the blue side.
+        const double edge = std::round(x);
+        int col = std::floor(x);
+        if (std::abs(x - edge) < 1e-9) col = int(edge) - (edge >= grid.front().size() / 2.0);
+        if (wall(col, int(std::floor(y)))) break;
+        path.samples.emplace_back(x, y);
+        if ((s + 1) * SHELL_STEP >= shell.remaining) break;
+    }
+    return path;
+}
+
+bool AgentSmith::onPath(const Path& path, const Vec& position) const {
+    for (const Vec& point : path.samples)
+        if (squared(point - position) <= HIT_RADIUS * HIT_RADIUS) return true;
+    return false;
+}
+
+bool AgentSmith::checkFeasible(uint64_t step, const Pose& pose, double extraMargin) const {
+    const double radius = HIT_RADIUS + extraMargin;
+    for (const Path& path : paths) {
+        const size_t end = std::min<size_t>(step * SUBSTEPS, path.samples.size());
+        for (size_t i = (step - 1) * SUBSTEPS; i < end; ++i) {
+            if (squared(pose.pos - path.samples[i]) <= radius * radius) return false;
+        }
+    }
+    return true;
+}
+
+bool AgentSmith::tryMovingStraight(uint64_t step, int motion, const Pose& from, uint64_t* steps) {
+    Pose pos = from;
+    *steps = 0;
+    while (step < DODGE_FRAMES) {
+        const Pose next = advance(pos, motion);
+        if (next.pos == pos.pos || !checkFeasible(++step, next)) break;
+        pos = next;
+        ++*steps;
+        if (!onPath(*threat, pos.pos)) return true;
+    }
+    return false;
+}
+
+Action AgentSmith::driveTo(Vec waypoint) const {
+    const Vec delta=waypoint-smithPos.pos;
+    const double distance=delta.norm();
+    if (distance < 0.05) return {};
+    const double course=bearing(delta);
+    const double reverseCourse=std::remainder(course+180.0,360.0);
+    const double aim=bearing(enemyPos-smithPos.pos);
+    auto cost=[&](double heading) {
+        return std::abs(std::remainder(heading-smithPos.angle,360.0))+
+               0.35*std::abs(std::remainder(heading-aim,360.0));
+    };
+    const bool reverse=cost(reverseCourse)<cost(course);
+    const double heading=reverse ? reverseCourse : course;
+    const double turn=turnToward(smithPos.angle,heading);
+    const double error=std::abs(std::remainder(heading-smithPos.angle+turn*TURN_STEP,360.0));
+    double speed=error < 30 ? std::min(1.0,distance/TANK_STEP) : 0.0;
+    if (reverse) speed=-speed;
+    const Pose next=advance(smithPos,speed,turn);
+    if ((next.pos-waypoint).norm() >= distance) speed=0;
+    return {speed,turn,false};
+}
+
+void AgentSmith::observeCornerShot(const Observation& obs, int span) {
+    if (rangedContact < 0 || lateralRuns < 7) return;
+    if (cornerArrival >= 0 && obs.frame >= cornerArrival) {
+        const Vec travel = obs.enemy - cornerOrigin;
+        if (obs.frame <= cornerArrival + 1 && cornerTargetHp - obs.enemyHp < 4.0 &&
+            travel.norm() > 0.11 && travel.norm() < 1.65) {
+            if (obs.frame - lastCornerMiss > 44 || cornerDodge * travel <= 0.0) {
+                consecutiveCornerMisses = 1;
+                cornerDodge = travel;
+            } else {
+                ++consecutiveCornerMisses;
+                cornerDodge = Vec(0.4*cornerDodge.x()+0.6*travel.x(), 0.4*cornerDodge.y()+0.6*travel.y());
+            }
+            lastCornerMiss = obs.frame;
+        } else {
+            consecutiveCornerMisses = 0;
+        }
+        cornerArrival = -1;
+    }
+    if (span != 1 || obs.reload < 1.49 || stationaryFrames < 3) return;
+    const double gap = (obs.self.pos-enemyPos).norm();
+    if (gap < 3.0 || gap > 8.0) return;
+    cornerOrigin = enemyPos;
+    cornerTargetHp = previousEnemyHp;
+    cornerArrival = obs.frame + int(std::ceil((gap-MUZZLE) / (SHELL_STEP*SUBSTEPS)));
+}
+
+bool AgentSmith::cornerShot(const Observation& obs, Action& action) const {
+    Vec aim;
+    const Vec line=enemyPos-smithPos.pos;
+    const double gap=line.norm();
+    if (gap<2.5 || gap>15 || stationaryFrames<3) return false;
+    const double enemyAim=std::abs(std::remainder(bearing(smithPos.pos-enemyPos)-obs.enemyHeading,360.0));
+    const Vec direct=unit(bearing(smithPos.pos-enemyPos));
+    const Vec enemyMuzzle(enemyPos.x()+MUZZLE*direct.x(),enemyPos.y()+MUZZLE*direct.y());
+    const int flight=int(std::ceil(gap/1.2))+2;
+    const bool exposed=onPath(trace({enemyMuzzle,direct,40},flight),smithPos.pos);
+    if (exposed && (obs.frame-enemyShotFrame<18 || enemyAim<28)) return false;
+    for (int k=1;k<=9;++k) if (!checkFeasible(k,smithPos)) return false;
+    Vec target=enemyPos;
+    const Vec predicted(enemyPos.x()+0.8*cornerDodge.x(),enemyPos.y()+0.8*cornerDodge.y());
+    const bool correcting = consecutiveCornerMisses>=2 && obs.frame-lastCornerMiss<36 &&
+        (enemyPos-cornerOrigin).norm()<2.5 && free(predicted,smithPos.pos);
+    if (correcting) target=predicted;
+    auto firingLine=[&](const Vec& position, Vec& opening) {
+        if (!correcting) return edgeAim(position,enemyPos,opening);
+        const Vec ray=unit(bearing(target-position));
+        const Vec muzzle(position.x()+MUZZLE*ray.x(),position.y()+MUZZLE*ray.y());
+        const Path path=trace({muzzle,ray,40},flight+3);
+        for (const Vec& point:path.samples) {
+            if (squared(point-target)<0.23*0.23) {opening=target;return true;}
+        }
+        return false;
+    };
+    if (firingLine(smithPos.pos,aim)) {
+        const double turn=turnToward(smithPos.angle,bearing(aim-smithPos.pos));
+        const Vec ray=unit(smithPos.angle-turn*TURN_STEP);
+        const Vec muzzle(smithPos.pos.x()+MUZZLE*ray.x(),smithPos.pos.y()+MUZZLE*ray.y());
+        action={0,turn,obs.reload<=0.1 && onPath(trace({muzzle,ray,40},flight+1),target)};
+        return true;
+    }
+    if (stationaryFrames<5 || obs.selfHp<90) return false;
+    double best=std::numeric_limits<double>::infinity();
+    Vec waypoint=smithPos.pos;
+    for (int angle=0;angle<360;angle+=30) {
+        const Vec direction=unit(angle);
+        for (double step=0.25;step<=2.5;step+=0.25) {
+            const Vec candidate(smithPos.pos.x()+step*direction.x(),smithPos.pos.y()+step*direction.y());
+            if (!free(candidate)) break;
+            if (!firingLine(candidate,aim)) continue;
+            const Vec enemyRay=unit(bearing(candidate-enemyPos));
+            const Vec source(enemyPos.x()+MUZZLE*enemyRay.x(),enemyPos.y()+MUZZLE*enemyRay.y());
+            const bool visible=onPath(trace({source,enemyRay,40},flight+2),candidate);
+            const double cost=step+2.3*visible+0.24*(candidate-obs.zone).norm();
+            if (cost<best) { best=cost; waypoint=candidate; }
+            break;
+        }
+    }
+    if (!std::isfinite(best)) return false;
+    action=driveTo(waypoint);
+    return true;
+}
+
+Action AgentSmith::approach(const Vec& target) {
+    int sx = int(smithPos.pos.x()), sy = int(smithPos.pos.y());
+    int gx = int(target.x()), gy = int(target.y());
+    if (wall(gx, gy)) {
+        double best = std::numeric_limits<double>::infinity();
+        for (int y = 0; y < int(grid.size()); ++y) for (int x = 0; x < int(grid[y].size()); ++x) {
+            double d = squared(Vec(x + 0.5, y + 0.5) - target);
+            if (!wall(x, y) && d < best) { best = d; gx = x; gy = y; }
+        }
+    }
+    const auto route = search.findRoute(sx, sy, gx, gy);
+    if (route.empty()) return {};
+    if (rangedContact >= 0) {
+        // Pathfind by cells, then use the farthest waypoint the whole tank can reach.
+        // This avoids turning back to a cell centre after rounding a wall.
+        Vec waypoint(sx+0.5,sy+0.5);
+        for (const auto& cell : route) {
+            const Vec candidate(cell.first+0.5,cell.second+0.5);
+            const Vec step = candidate - smithPos.pos;
+            const double length = step.norm();
+            if (length > 4.5) break;
+            bool clear = true;
+            for (int i=1, n=std::max(1,int(std::ceil(length/0.12))); i<=n; ++i) {
+                const Vec pos(smithPos.pos.x()+step.x()*i/n, smithPos.pos.y()+step.y()*i/n);
+                if (!free(pos)) { clear=false; break; }
+            }
+            if (clear) waypoint=candidate;
+        }
+        return driveTo(waypoint);
+    }
+    Vec waypoint(gx + 0.5, gy + 0.5);
+    if (route.size() > 1) waypoint = Vec(route[1].first + 0.5, route[1].second + 0.5);
+    Vec delta = waypoint - smithPos.pos;
+    double angle = bearing(delta);
+    double diff = std::remainder(smithPos.angle - angle, 360.0);
+    // First centre the tank in its cell if the shortcut would clip a corner.
+    Vec direction = unit(angle);
+    Vec next = smithPos.pos + Vec(direction.x() * TANK_STEP, direction.y() * TANK_STEP);
+    if (!free(next) && route.size() > 1) {
+        angle = bearing(Vec(sx + 0.5, sy + 0.5) - smithPos.pos);
+        diff = std::remainder(smithPos.angle - angle, 360.0);
+    }
+    return {std::abs(diff) < 45 && squared(delta) > 0.01 ? 1.0 : 0.0, turnToward(smithPos.angle, angle), false};
+}
+
+
+double AgentSmith::dodgeAim(const Observation& obs, const Vec& motion,
+                                              const Vec& side, double lead, int ticks) const {
+    // The opponent acts once before seeing our shell. Then it can brake, coast or evade.
+    constexpr int horizon = 10;
+    std::array<std::array<Vec, horizon>, 10> forecasts;
+    const Vec start = obs.enemy;
+    auto move = [&](Vec pos, Vec step) {
+        Vec next = pos + step;
+        for (const Vec& p : {next, Vec(next.x(), pos.y()), Vec(pos.x(), next.y())})
+            if (free(p, smithPos.pos)) return p;
+        return pos;
+    };
+    ticks = std::min(ticks, horizon);
+    for (int strategy = 0; strategy < 10; ++strategy) {
+        double angle = obs.enemyHeading;
+        Vec pos = start;
+        for (int tick = 0; tick < ticks; ++tick) {
+            if (tick == 0 || strategy == 0) pos = move(pos, motion);
+            else {
+                int turn = (strategy - 1) % 3 - 1;
+                int speed = (strategy - 1) / 3 - 1;
+                angle += TURN_STEP * turn;
+                Vec axis = unit(angle);
+                pos = move(pos, Vec(axis.x() * TANK_STEP * speed, axis.y() * TANK_STEP * speed));
+            }
+            forecasts[strategy][tick] = pos;
+        }
+    }
+    double bestScore = -1e9, bestOffset = lead;
+    for (int bin = -6; bin <= 6; ++bin) {
+        double offset = lead + bin * 0.14;
+        Vec ray = unit(bearing(start + Vec(offset * side.x(), offset * side.y()) - smithPos.pos));
+        Vec origin = smithPos.pos + Vec(MUZZLE * ray.x(), MUZZLE * ray.y());
+        auto shell = trace({origin, ray, std::numeric_limits<double>::infinity()}, ticks);
+        double score = 0;
+        for (int i = 0; i < 10; ++i) {
+            bool hit = false;
+            for (size_t k = 0; k < shell.samples.size(); ++k) {
+                if (squared(shell.samples[k] - forecasts[i][k / SUBSTEPS]) <= HIT_RADIUS * HIT_RADIUS) {
+                    hit = true;
+                    break;
+                }
+            }
+            // Coasting is the prior. The three in-place turns share the same target position.
+            constexpr double weights[] = {2, 1, 1, 1, 0.25, 0.25, 0.25, 1, 1, 1};
+            if (hit) score += weights[i];
+        }
+        double value = score - 0.25 * std::abs(offset - lead);
+        if (value > bestScore) {
+            bestScore = value;
+            bestOffset = offset;
+        }
+    }
+    return bestOffset;
+}
+
+
+Action AgentSmith::evadeBeforeShot(const Observation& obs, const Vec& direction, const Vec& sideways,
+                                   Action planned) const {
+    double bestScore = -std::numeric_limits<double>::infinity();
+    Action best = planned;
+    const int untilReady = std::max(0, 14 - (obs.frame - enemyShotFrame));
+    const double gap = (enemyPos - smithPos.pos).norm();
+    constexpr int steps = 8;
+    for (double speed : {-1.0, 1.0}) {
+        for (double turn : {-1.0, -0.67, -0.33, 0.0, 0.33, 0.67, 1.0, planned.turn}) {
+            for (int curve : {1, 3, steps}) {
+                Pose pose = smithPos;
+                std::array<Vec, steps + 1> track;
+                track[0] = pose.pos;
+                for (int k = 0; k < steps; ++k) {
+                    pose = advance(pose, speed, k < curve ? turn : 0.0);
+                    track[k + 1] = pose.pos;
+                }
+                // Sample a shot at reload completion and another two ticks later.
+                double risk = 0;
+                for (int fire : {untilReady, untilReady + 2}) {
+                    if (fire >= steps - 1) continue;
+                    Vec velocity = fire ? track[fire] - track[fire - 1] : ownVelocity;
+                    // Also test the barrel as it already points when the opponent can fire.
+                    for (auto [ahead, weight] : {std::pair<double, double>{0.0, 1.0}, {0.55, 0.45}, {-1.0, 0.55}}) {
+                        const double ticks = std::max(1.0, (gap - MUZZLE) / (SUBSTEPS * SHELL_STEP));
+                        Vec aim = track[fire] + Vec(velocity.x() * ahead * ticks, velocity.y() * ahead * ticks);
+                        Vec ray = ahead < 0 ? unit(obs.enemyHeading) : unit(bearing(aim - enemyPos));
+                        double nearest = 1.0;
+                        for (int k = fire; k < steps; ++k) {
+                            const Vec delta = track[k + 1] - enemyPos;
+                            double start = MUZZLE + (k - fire) * SUBSTEPS * SHELL_STEP + SHELL_STEP;
+                            double end = start + (SUBSTEPS - 1) * SHELL_STEP;
+                            double miss = delta * ray - std::clamp(delta * ray, start, end);
+                            nearest = std::min(nearest, std::hypot(delta.cross(ray), miss));
+                        }
+                        risk += weight * std::max(0.0, 0.55 - nearest);
+                    }
+                }
+                const double closeGap = (pose.pos - enemyPos).norm();
+                Vec delta = track[4] - track[0];
+                double lateral = delta * sideways;
+                const bool canFire = planned.fire && turn == planned.turn;
+                double score = std::abs(lateral) - 0.65 * (delta * direction)
+                             + 0.8 * std::abs((track[1] - track[0]) * sideways) - 7 * risk
+                             - 3.0 * std::max(0.0, (pose.pos - obs.zone).norm() - obs.zoneRadius + 0.85)
+                             + 0.03 * orbitSign * lateral + (canFire ? 0.18 : 0.0)
+                             - 0.5 * std::max(0.0, 2.75 - closeGap);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = {speed, turn, canFire};
+                }
+            }
+        }
+    }
+    return best;
+}
+
+Action AgentSmith::evadeIncoming(const Observation& obs, Action action, int ticks, Action* following) const {
+    double best = -std::numeric_limits<double>::infinity();
+    Action choice = action;
+    for (double speed : {-1.0, 1.0, action.forward}) {
+        for (double turn : {-1.0, 0.0, 1.0, action.turn}) {
+            for (int straighten : {1, 4}) {
+                Pose pose = smithPos;
+                double minimum = 1.2;
+                double delayedClearance = 1.2;
+                for (int k = 0; k < ticks; ++k) {
+                    const Vec previous = pose.pos;
+                    pose = advance(pose, speed, k < straighten ? turn : 0.0);
+                    for (const Path& path : paths) {
+                        size_t end = std::min<size_t>((k + 1) * SUBSTEPS, path.samples.size());
+                        for (size_t i = k * SUBSTEPS; i < end; ++i) {
+                            double gap = (path.samples[i] - pose.pos).norm();
+                            minimum = std::min(minimum, gap);
+                            if (following)
+                                delayedClearance = std::min(delayedClearance,(path.samples[i]-previous).norm());
+                        }
+                    }
+                }
+                const bool same = speed == action.forward && turn == action.turn;
+                const bool canFire = turn == action.turn && action.fire;
+                double score = std::min(0.57, minimum) * 10 + (same ? 0.7 : 0.0) + (canFire ? 0.12 : 0.0);
+                score -= 2.5 * std::max(0.0, (pose.pos - obs.zone).norm() - obs.zoneRadius + 0.8);
+                if (minimum < HIT_RADIUS + 0.01) score -= 12;
+                if (following) score += 4.0*std::min(0.57,delayedClearance);
+                if (score > best) {
+                    best = score;
+                    choice = {speed, turn, canFire};
+                    if (following) *following = {speed,straighten>1 ? turn : 0.0,false};
+                }
+            }
+        }
+    }
+    return choice;
+}
+
+Action AgentSmith::clearIncomingLine(const Observation& obs, Action planned, Vec velocity) {
+    // Near a wall, lining up the next shot can leave a tank parked on a shell's
+    // path. Follow the second step of a verified dodge when the first was applied.
+    Action move = planned;
+    const bool following = escapeFrame==obs.frame && (smithPos.pos-escapeFrom.pos).norm()<0.08 &&
+        std::abs(std::remainder(smithPos.angle-escapeFrom.angle,360.0))<2.0 &&
+        checkFeasible(1,advance(smithPos,escapeNext.forward,escapeNext.turn),0.025);
+    if (following) {
+        move = escapeNext;
+    } else {
+        Pose next = smithPos;
+        for (int k=1; k<=9; ++k) {
+            next = advance(next,planned.forward,k==1 ? planned.turn : 0.0);
+            if (checkFeasible(k,next,0.07)) continue;
+            move=evadeIncoming(obs,planned,10,&escapeNext);
+            escapeFrom=advance(smithPos,move.forward,move.turn);
+            escapeFrame=obs.frame+1;
+            break;
+        }
+    }
+    if (move.forward==planned.forward && move.turn==planned.turn) return planned;
+    const Pose next=advance(smithPos,move.forward,move.turn);
+    const Vec ray=unit(next.angle);
+    const Vec muzzle(next.pos.x()+MUZZLE*ray.x(),next.pos.y()+MUZZLE*ray.y());
+    const int flight=std::max(1,int(std::ceil((enemyPos-next.pos).norm()/1.2)));
+    Vec target=enemyPos;
+    for (int k=0; k<std::min(flight,4) && free(target+velocity,smithPos.pos); ++k) target=target+velocity;
+    move.fire=obs.reload<=0.1 && onPath(trace({muzzle,ray,40},flight+2),target);
+    return move;
+}
+
+bool AgentSmith::edgeAim(const Vec& origin, const Vec& tank, Vec& aimPoint) const {
+    Vec delta = tank - origin;
+    double distance = delta.norm();
+    if (distance < 0.01) return false;
+    Vec lateral(-delta.y() / distance, delta.x() / distance);
+    const int ticks = int(std::ceil(distance / 1.2)) + 1;
+    for (double offset : {0.0, -0.24, 0.24, -0.36, 0.36}) {
+        Vec target = tank + Vec(lateral.x() * offset, lateral.y() * offset);
+        Vec ray = unit(bearing(target - origin));
+        Vec muzzle = origin + Vec(MUZZLE * ray.x(), MUZZLE * ray.y());
+        if (onPath(trace({muzzle, ray, 40}, ticks), tank)) {
+            aimPoint = target;
+            return true;
+        }
+    }
+    return false;
+}
+
+Vec AgentSmith::safeZoneGoal(const Observation& obs) {
+    const int sx = int(smithPos.pos.x()), sy = int(smithPos.pos.y());
+    Vec bestPoint = obs.zone;
+    double bestCost = std::numeric_limits<double>::infinity();
+    for (int y = int(obs.zone.y()) - 3; y <= int(obs.zone.y()) + 3; ++y) {
+        for (int x = int(obs.zone.x()) - 3; x <= int(obs.zone.x()) + 3; ++x) {
+            const Vec cell(x + 0.5, y + 0.5);
+            const double radius = (cell - obs.zone).norm();
+            if (wall(x, y) || radius > 2.75) continue;
+            const auto route = search.findRoute(sx, sy, x, y);
+            if (route.empty()) continue;
+            const double cost = route.size() + 0.45 * radius;
+            if (cost < bestCost) { bestCost = cost; bestPoint = cell; }
+        }
+    }
+    return bestPoint;
+}
+
+Vec AgentSmith::findShelter(const Observation& obs) {
+    if (obs.frame - shelterFrame < 9 && (shelterEnemy - enemyPos).norm() < 0.9) return shelter;
+    shelterFrame = obs.frame;
+    shelterEnemy = enemyPos;
+    const int width = grid.front().size(), height = grid.size();
+    std::vector<int> cost(width * height, -1);
+    std::vector<int> cells{int(smithPos.pos.y()) * width + int(smithPos.pos.x())};
+    cost[cells[0]] = 0;
+    double best = -std::numeric_limits<double>::infinity();
+    shelter = obs.zone;
+    for (size_t i = 0; i < cells.size(); ++i) {
+        const int cell = cells[i], x = cell % width, y = cell / width;
+        const Vec pos(x + 0.5, y + 0.5);
+        const double radius = (pos - obs.zone).norm(), range = (pos - enemyPos).norm();
+        if (radius < obs.zoneRadius - 0.9 && range > 2.1) {
+            Vec edge;
+            const bool exposed = edgeAim(enemyPos, pos, edge);
+            double score = -0.52 * cost[cell] - 0.45 * radius - 0.35 * std::abs(range - 5.8)
+                           + (exposed ? 0.0 : 7.0);
+            if (!exposed && edgeAim(pos, enemyPos, edge)) score += 4.0;
+            if (score > best) { best = score; shelter = pos; }
+        }
+        if (cost[cell] >= 7) continue;
+        for (auto [dx, dy] : {std::pair<int,int>{1,0},{-1,0},{0,1},{0,-1}}) {
+            const int nx = x + dx, ny = y + dy;
+            if (wall(nx, ny)) continue;
+            const int next = ny * width + nx;
+            if (cost[next] >= 0) continue;
+            cost[next] = cost[cell] + 1;
+            cells.push_back(next);
+        }
+    }
+    return shelter;
+}
+
+Vec AgentSmith::firingPosition(const Observation& obs, double preferred, bool flank) {
+    const int reuseFrames = flank ? 10 : 4;
+    if (vantageForFlank == flank && obs.frame - vantageFrame < reuseFrames &&
+        (obs.enemy - vantageEnemy).norm() < 1.0) return vantage;
+    vantageEnemy = obs.enemy;
+    vantageFrame = obs.frame;
+    vantageForFlank = flank;
+    // Breadth-first distances separate reachable firing cells from cells behind solid walls.
+    const int width = grid.front().size(), height = grid.size();
+    std::vector<int> cost(width * height, -1);
+    std::vector<int> queue{int(smithPos.pos.y()) * width + int(smithPos.pos.x())};
+    cost[queue[0]] = 0;
+    vantage = flank ? smithPos.pos :
+        ((smithPos.pos - obs.zone).norm() >= obs.zoneRadius - 0.65 ? obs.zone : obs.enemy);
+    double best = std::numeric_limits<double>::infinity();
+    for (size_t i = 0; i < queue.size(); ++i) {
+        int cell = queue[i], x = cell % width, y = cell / width;
+        Vec p(x + 0.5, y + 0.5);
+        Vec delta = obs.enemy - p;
+        double gap = delta.norm();
+        if (gap >= (flank ? 3.1 : 2.5) && gap <= 12 && (p - obs.zone).norm() < obs.zoneRadius - 0.6) {
+            double score = 0.7 * cost[cell] + 0.45 * std::abs(gap - preferred) + 0.08 * (p - obs.zone).norm();
+            if (score < best) {
+                Vec dir = delta / gap;
+                Vec muzzle = p + Vec(MUZZLE * dir.x(), MUZZLE * dir.y());
+                if (onPath(trace({muzzle, dir, 14}, 12), obs.enemy)) {
+                    if (flank) {
+                        const Vec cross(-dir.y(),dir.x());
+                        // Keep a usable opening as the target moves to either side.
+                        for (double offset : {-0.35, 0.35}) {
+                            const Vec target = obs.enemy + Vec(offset*cross.x(),offset*cross.y());
+                            if (!free(target,p)) continue;
+                            const Vec ray = unit(bearing(target-p));
+                            const Vec start = p + Vec(MUZZLE*ray.x(),MUZZLE*ray.y());
+                            if (!onPath(trace({start,ray,14},12),target)) score += 2.0;
+                        }
+                    }
+                    if (score < best) {
+                        best = score;
+                        vantage = p;
+                    }
+                }
+            }
+        }
+        if (cost[cell] >= 12) continue;
+        for (auto [dx, dy] : {std::pair<int, int>{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+            int nx = x + dx, ny = y + dy;
+            if (wall(nx, ny)) continue;
+            int next = ny * width + nx;
+            if (cost[next] >= 0) continue;
+            cost[next] = cost[cell] + 1;
+            queue.push_back(next);
+        }
+    }
+    return vantage;
+}
+
+double AgentSmith::recallLead(const MotionSample& now, int ticks, double prior) const {
+    // Match mirrored lateral movement in the current duel. Prefer earlier shots over unpressured movement.
+    std::array<double, 15> votes{};
+    std::array<double, 15> support{};
+    for (const auto& old : motionSamples) {
+        if (old.frame < 0 || old.frame + ticks >= now.frame) continue;
+        const auto& later = motionSamples[(old.frame + ticks) % motionSamples.size()];
+        if (later.frame != old.frame + ticks) continue;
+        const double difference = 0.2 * std::abs(old.range - now.range)
+            + 6.0 * std::abs(old.lateralSpeed - now.lateralSpeed) + 3.0 * std::abs(old.drift - now.drift)
+            + 3.0 * std::abs(old.radial - now.radial) + std::abs(old.headingSide - now.headingSide)
+            + 0.55 * std::abs(old.headingForward - now.headingForward);
+        if (difference > 2.4) continue;
+        const double scale = 0.45 + difference;
+        const double weight = (old.fired ? 16.0 : 0.35) / (scale * scale * scale);
+        const double mirror = old.mirror * now.mirror;
+        const double offset = ((later.position - old.position) * old.side) * mirror;
+        const double historicalAim = old.aimOffset * mirror;
+        for (size_t j = 0; j < votes.size(); ++j) {
+            const double lead = (int(j) - 7) * 0.15;
+            const double match = old.fired ? 0.12 + 1.0 / (1.0 + 5 * std::abs(lead - historicalAim)) : 0.35;
+            const double error = std::abs(offset - lead);
+            support[j] += weight * match;
+            votes[j] += weight * match * std::clamp((0.47 - error) / 0.22, 0.0, 1.0);
+        }
+    }
+    if (support.front() == 0) return prior;
+    double best = 0, offset = prior;
+    for (size_t j = 0; j < votes.size(); ++j) {
+        const double lead = (int(j) - 7) * 0.15;
+        const double score = (votes[j] + 3.0 * std::max(0.0, 1.0 - std::abs(lead - prior) / 0.42)) /
+                             (3.0 + support[j]) - 0.02 * std::abs(lead - prior);
+        if (score > best) {
+            best = score;
+            offset = lead;
+        }
+    }
+    return prior + 0.8 * (offset - prior);
+}
+
+void AgentSmith::predictMotion(const Observation& obs, Vec velocity) {
+    const Vec axis = unit(obs.enemyHeading);
+    const Vec view = smithPos.pos - enemyPos;
+    const double gap = std::max(0.001, view.norm());
+    const double sign = axis.cross(view) >= 0 ? 1.0 : -1.0;
+    const Vec us = unit(smithPos.angle);
+    double arrival = 20, shellSide = 2, shellDirection = 0;
+    for (const Shell& shot : obs.outgoing) {
+        Vec rel = enemyPos - shot.pos;
+        const double along = rel * shot.direction;
+        const double side = shot.direction.cross(rel);
+        if (along < 0 || std::abs(side)>1.1 || along/1.2>=arrival) continue;
+        arrival = along / 1.2;
+        shellSide = side * sign;
+        shellDirection = axis.cross(shot.direction) * sign;
+    }
+    std::array<double,21> features{gap, axis*view/gap, axis.cross(view)*sign/gap, axis*us, axis.cross(us)*sign,
+        axis*velocity, axis.cross(velocity)*sign, axis*ownVelocity, axis.cross(ownVelocity)*sign,
+        -enemyTurn*sign/18.0, std::clamp(15-(obs.frame-enemyShotFrame),0,15)/15.0,
+        std::min(20,obs.frame-selfShotFrame)/15.0, arrival, shellSide, shellDirection};
+    int feature=15;
+    for (double angle : {0.0,45.0,-45.0,90.0,-90.0,180.0}) {
+        const Vec dir=unit(obs.enemyHeading-angle*sign);
+        double blocked=2.0;
+        for(double length:{0.5,1.0,1.5}) {
+            const Vec p=enemyPos+Vec(dir.x()*length,dir.y()*length);
+            if(wall(int(std::floor(p.x())),int(std::floor(p.y())))) {blocked=length;break;}
+        }
+        features[feature++]=blocked;
+    }
+    double prediction[8]{};
+    for(int root:forecastRoots) {
+        int i=root;
+        while(forecastNodes[i].feature>=0) {
+            const auto& node=forecastNodes[i];
+            i=features[node.feature]<=node.threshold ? node.left : node.right;
+        }
+        const auto& leaf=forecastLeaves[forecastNodes[i].left];
+        for(int k=0;k<8;++k) prediction[k]+=leaf[k];
+    }
+    constexpr double trees=sizeof(forecastRoots)/sizeof(forecastRoots[0]);
+    for (int k=0;k<4;++k) {
+        const double forward=prediction[2*k]/trees, side=prediction[2*k+1]*sign/trees;
+        forecast[k]=enemyPos+Vec(axis.x()*forward-axis.y()*side,axis.y()*forward+axis.x()*side);
+    }
+}
+
+bool AgentSmith::findRepairCover(const Observation& obs, Vec& destination) {
+    Vec aim;
+    const double margin=obs.zoneRadius-(smithPos.pos-obs.zone).norm();
+    bool quiet=margin>0.8 && !edgeAim(enemyPos,smithPos.pos,aim);
+    for (int k=1; k<=10 && quiet; ++k) quiet=checkFeasible(k,smithPos);
+    if (quiet) { destination=smithPos.pos; return true; }
+    if (obs.frame-refugeFrame<8 && (refugeEnemy-enemyPos).norm()<1.0) {
+        destination=refuge;
+        return refugeFrame>=0 && !edgeAim(enemyPos,refuge,aim);
+    }
+    refugeFrame=obs.frame;
+    refugeEnemy=enemyPos;
+    const int width=grid.front().size(),height=grid.size();
+    std::vector<int> cost(width*height,-1);
+    std::vector<int> queue{int(smithPos.pos.y())*width+int(smithPos.pos.x())};
+    cost[queue.front()]=0;
+    double best=std::numeric_limits<double>::infinity();
+    refuge=smithPos.pos;
+    for (size_t i=0; i<queue.size(); ++i) {
+        const int index=queue[i],x=index%width,y=index/width;
+        const Vec cell(x+0.5,y+0.5);
+        const double dist=(enemyPos-cell).norm(), center=(cell-obs.zone).norm();
+        if (dist>3.8 && center<obs.zoneRadius-0.8 && !edgeAim(enemyPos,cell,aim)) {
+            const double price=cost[index]+0.16*center-0.11*std::min(dist,10.0);
+            if (price<best) {best=price;refuge=cell;}
+        }
+        if (cost[index]>=8) continue;
+        for (auto [dx,dy]: {std::pair<int,int>{1,0},{-1,0},{0,1},{0,-1}}) {
+            const int nx=x+dx,ny=y+dy;
+            if (wall(nx,ny)) continue;
+            const int next=ny*width+nx;
+            if (cost[next]>=0) continue;
+            cost[next]=cost[index]+1;queue.push_back(next);
+        }
+    }
+    destination=refuge;
+    return std::isfinite(best);
+}
+
+Action AgentSmith::guardShot(const Observation& obs, Vec velocity, Action planned) const {
+    constexpr int horizon=5;
+    const double gap=(enemyPos-smithPos.pos).norm();
+    const bool closeTrade = rangedContact<0 && obs.selfHp<=80 && obs.frame-lastCloseHit<=45 && gap<3.6;
+    if ((!closeTrade && (rangedContact<0 || lateralRuns<7)) || gap>7.0 || gap<0.1) return planned;
+    const int due=std::max(0,14-(obs.frame-enemyShotFrame));
+    const double enemyAngle=std::abs(std::remainder(bearing(smithPos.pos-enemyPos)-obs.enemyHeading,360.0));
+    const bool forecastShot=due<=1 && enemyAngle<62 && gap<6.0 &&
+        !(closeTrade && obs.enemyHp<=10.0 && planned.fire);
+    bool incoming=false;
+    for (const Path& shell:paths) {
+        const auto end=std::min(shell.samples.size(),size_t(horizon*SUBSTEPS));
+        for (size_t j=0;j<end;++j) {
+            if ((shell.samples[j]-smithPos.pos).norm()<0.65+TANK_STEP*(1+j/SUBSTEPS)) {
+                incoming=true;
+                break;
+            }
+        }
+    }
+    if (!incoming && !forecastShot) return planned;
+    std::array<Vec,3> foe{enemyPos,enemyPos,enemyPos};
+    for (int k=1;k<3;++k) {
+        const Vec next=foe[k-1]+velocity;
+        if (free(next,smithPos.pos)) foe[k]=next; else foe[k]=foe[k-1];
+    }
+    auto leadPath=[&](int fire,Vec position,Vec previous) {
+        const Vec source=foe[fire+1], direct=position-source;
+        const double distance=std::max(0.01,direct.norm());
+        const double ticks=closeTrade ? 0.37*distance :
+            std::clamp(1.08*(distance-MUZZLE)/(1.2-previous*(direct/distance)),1.0,8.0);
+        const Vec aim(position.x()+ticks*previous.x(),position.y()+ticks*previous.y());
+        const double angle=bearing(aim-source);
+        if (std::abs(std::remainder(angle-obs.enemyHeading,360.0))>TURN_STEP*(fire+1)+9.0)
+            return Path{source,Vec(),{}};
+        const Vec ray=unit(angle), muzzle(source.x()+MUZZLE*ray.x(),source.y()+MUZZLE*ray.y());
+        return trace({muzzle,ray,40},horizon-fire);
+    };
+    const Path now=forecastShot && due==0 ? leadPath(0,smithPos.pos,ownVelocity) : Path{Vec(),Vec(),{}};
+    auto clearance=[&](const Path& shell,const std::array<Pose,horizon+1>& path,int fire,double margin) {
+        const auto end=std::min(shell.samples.size(),size_t((horizon-fire)*SUBSTEPS));
+        for (size_t j=0;j<end;++j)
+            margin=std::min(margin,(shell.samples[j]-path[fire+1+j/SUBSTEPS].pos).norm());
+        return margin;
+    };
+    auto quality=[&](Action first) {
+        std::array<Pose,horizon+1> track;
+        track[0]=smithPos;
+        track[1]=advance(smithPos,first.forward,first.turn);
+        const Path next=forecastShot ? leadPath(1,track[1].pos,track[1].pos-smithPos.pos) : Path{Vec(),Vec(),{}};
+        double best=0;
+        for (double drive:{-1.0,0.0,1.0}) for (double turn:{-1.0,0.0,1.0}) {
+            for (int k=2;k<=horizon;++k) track[k]=advance(track[k-1],drive,turn);
+            double real=0.58;
+            for (const Path& shell:paths) real=clearance(shell,track,0,real);
+            const double current=clearance(now,track,0,0.62), upcoming=clearance(next,track,1,0.62);
+            const double escape=std::min(1.0,(track[2].pos-foe[2]).norm()/3.0);
+            const double score=2.0*real/0.58+(0.72*current+0.28*upcoming)/0.62+0.05*escape;
+            best=std::max(best,score);
+        }
+        return best;
+    };
+    const double initial=quality(planned);
+    if (initial>=3.02) return planned;
+    const double aim=turnToward(smithPos.angle,bearing(foe[2]-smithPos.pos));
+    double best=initial;
+    Action selected=planned;
+    for (double drive:{-1.0,0.0,1.0}) for (double turn:{planned.turn,aim,-1.0,-0.5,0.0,0.5,1.0}) {
+        const Pose next=advance(smithPos,drive,turn);
+        const Vec ray=unit(next.angle),start(next.pos.x()+MUZZLE*ray.x(),next.pos.y()+MUZZLE*ray.y());
+        const Path shot=trace({start,ray,40},horizon+1);
+        const bool fire=obs.reload<=0.1 && (onPath(shot,foe[2]) || onPath(shot,enemyPos));
+        const Action candidate{drive,turn,fire};
+        const double score=quality(candidate)-0.04*std::abs(turn-planned.turn)
+            -0.035*std::abs(drive-planned.forward)-0.16*(planned.fire&&!fire);
+        if (score>best+0.001) {best=score; selected=candidate;}
+    }
+    return best>initial+0.08 ? selected : planned;
+}
+
+Action AgentSmith::closeShot(const Observation& obs, Action movement, Vec velocity) const {
+    const double gap=(enemyPos-smithPos.pos).norm();
+    if (obs.reload>0.45 || gap>4.9 || movement.fire) return movement;
+    Vec edge=enemyPos;
+    if (!edgeAim(smithPos.pos,enemyPos,edge)) return movement;
+    const bool ready=obs.reload<=0.1;
+    const Pose intended=advance(smithPos,movement.forward,movement.turn);
+    constexpr double inf=std::numeric_limits<double>::infinity();
+    std::array<Vec,5> future;
+    Vec target=enemyPos;
+    for (int k=0;k<5;++k) {
+        const double weight=k==0 ? 0.8 : 0.33;
+        const Vec next=target+Vec(weight*velocity.x(),weight*velocity.y());
+        if (free(next,smithPos.pos)) target=next;
+        future[k]=target;
+    }
+    auto collisionRisk=[&](Action a) {
+        Pose p=smithPos;
+        double risk=0;
+        for (int k=1;k<=5;++k) {
+            p=advance(p,a.forward,k==1?a.turn:0.0);
+            if (!checkFeasible(k,p)) risk+=7.0-k;
+        }
+        return risk;
+    };
+    const double plannedRisk=collisionRisk(movement);
+
+    const int arrival=std::clamp(int(std::ceil((gap-MUZZLE)/1.2)),1,5);
+    Action best=movement;
+    double bestValue=-inf;
+    Action track=movement;
+    double bestTracking=-inf;
+    const bool behindSchedule=loadedSince>=0 && obs.frame-loadedSince>=2;
+    const double remainingTurn=18.0*std::max(0,int(std::lround(obs.reload*10))-1);
+    for (double speed: {movement.forward,0.0,-1.0,1.0}) {
+        for (double angle: {smithPos.angle-18.0*movement.turn,bearing(edge-smithPos.pos),
+                            bearing(future[arrival-1]-smithPos.pos)}) {
+            const double steer=turnToward(smithPos.angle,angle);
+            Action shot{speed,steer,ready};
+            if (collisionRisk(shot)>plannedRisk+0.01) continue;
+            const Pose next=advance(smithPos,speed,steer);
+            const double err=std::abs(std::remainder(bearing(future[arrival-1]-next.pos)-next.angle,360.0));
+            const double tracking=-0.09*err-3.0*(next.pos-intended.pos).norm()-0.15*collisionRisk(shot);
+            if (tracking>bestTracking) {bestTracking=tracking;track={speed,steer,false};}
+            const Vec ray=unit(next.angle), muzzle=next.pos+Vec(ray.x()*MUZZLE,ray.y()*MUZZLE);
+            const Path path=trace({muzzle,ray,inf},5);
+            double miss=1.0;
+            for (size_t j=0;j<path.samples.size();++j)
+                miss=std::min(miss,(path.samples[j]-future[j/SUBSTEPS]).norm());
+            if (!ready || miss>HIT_RADIUS-0.015) continue;
+            const double value=-miss-0.18*std::abs(speed-movement.forward)-0.14*std::abs(steer-movement.turn);
+            if (value>bestValue) {bestValue=value;best=shot;}
+        }
+    }
+    if (bestValue>-inf) return best;
+    const double turning=std::abs(std::remainder(bearing(future[arrival-1]-intended.pos)-intended.angle,360.0));
+    if (bestTracking>-inf && (behindSchedule || turning>remainingTurn+9.0)) return track;
+    return movement;
+}
+
+bool AgentSmith::crossingBeforeEnemyShot(const Observation& obs) const {
+    const Vec line=smithPos.pos-enemyPos;
+    const double gap=line.norm();
+    if (rangedContact<0 || lateralRuns<7 || gap<2.5 || gap>6.7) return false;
+    const int since=obs.frame-enemyShotFrame;
+    if (since<10 || since>20 || (loadedSince>=0 && obs.frame-loadedSince>=3)) return false;
+    const int due=std::max(0,14-since);
+    const int reload=std::max(0,int(std::lround(obs.reload*10))-1);
+    const double aimError=std::abs(std::remainder(bearing(line)-obs.enemyHeading,360.0));
+    return reload<=due+3 && aimError<25.0+18.0*due;
+}
+
+double AgentSmith::rangedLead(const Observation& obs, Vec velocity, Vec drift, double prior) const {
+    const Vec line = enemyPos - smithPos.pos;
+    const double range = line.norm();
+    const Vec axis = line / range, lateral(-axis.y(), axis.x());
+    const Vec heading = unit(obs.enemyHeading), ownHeading = unit(smithPos.angle);
+    const double transverse = velocity * lateral;
+    const double sign = std::copysign(1.0, std::abs(transverse) > 0.055 ? transverse : heading*lateral);
+    const Vec side(lateral.x()*sign, lateral.y()*sign);
+    const Vec centre = obs.zone-enemyPos;
+    std::array<double,19> features{
+        range, velocity*axis, velocity*side, drift*axis, drift*side, heading*axis, heading*side,
+        -enemyTurn*sign/TURN_STEP, ownVelocity*axis, ownVelocity*side, ownHeading*axis, ownHeading*side,
+        std::min(20,obs.frame-enemyShotFrame)/15.0, centre*axis, centre*side
+    };
+    int feature = 15;
+    for (Vec dir : {axis,Vec(-axis.x(),-axis.y()),side,Vec(-side.x(),-side.y())}) {
+        double clearance = 3.0;
+        for (double step=0.5; step<3.0; step+=0.5) {
+            if (wall(int(std::floor(enemyPos.x()+step*dir.x())),int(std::floor(enemyPos.y()+step*dir.y())))) {
+                clearance=step;
+                break;
+            }
+        }
+        features[feature++]=clearance;
+    }
+    std::array<int,15> votes{};
+    for (int node : lateralRoots) {
+        while (lateralNodes[node].feature>=0) {
+            const auto& next=lateralNodes[node];
+            node=features[next.feature]<=next.cut ? next.left : next.right;
+        }
+        const auto& leaf=lateralVotes[lateralNodes[node].left];
+        for (size_t i=0; i<votes.size(); ++i) votes[i]+=leaf[i];
+    }
+    const int priorBin=std::clamp(int(std::lround(sign*prior/0.18))+7,0,14);
+    const int best=std::max_element(votes.begin(),votes.end())-votes.begin();
+    const double gain=double(votes[best]-std::max(votes[7],votes[priorBin]))/(255.0*std::size(lateralRoots));
+    return gain>=0.10 ? sign*(best-7)*0.18 : prior;
+}
+
+Action AgentSmith::skirmish(const Observation& obs, Vec velocity) {
+    constexpr int horizon=11;
+    const Vec line=enemyPos-smithPos.pos;
+    const double range=std::max(0.01,line.norm());
+    const Vec axis=line/range, side(-axis.y(),axis.x());
+    const int reload=std::max(0,int(std::lround(obs.reload*10))-1);
+    const int since=obs.frame-enemyShotFrame, due=std::max(0,14-since);
+    const double enemyAngle=std::abs(std::remainder(bearing(smithPos.pos-enemyPos)-obs.enemyHeading,360.0));
+    const double lead=range<3.4 ? 0.8*(velocity*side) : 0.55*(range/1.2)*(velocity*side);
+    double offset=reload<4 ? dodgeAim(obs,velocity,side,lead,8) : lead;
+    if (reload < 4 && range >= 3.2 && range < 8.0) {
+        const int flight = std::clamp(int(std::ceil((range-MUZZLE) /
+            (SUBSTEPS*SHELL_STEP-velocity*axis))), 1, 8);
+        offset = recallLead(motionSamples[obs.frame % motionSamples.size()], flight, offset);
+    }
+    if (reload < 4 && range >= 5.0 && range < 8.0) {
+        offset = rangedLead(obs,velocity,recentEnemyMotion,offset);
+    }
+    const Vec target(enemyPos.x()+offset*side.x(),enemyPos.y()+offset*side.y());
+    if (range >= 3.0 && followFrame==obs.frame && (smithPos.pos-followFrom.pos).norm()<0.08 &&
+        std::abs(std::remainder(smithPos.angle-followFrom.angle,360.0))<3.0 &&
+        (enemyPos-followEnemy).norm()<0.40) {
+        const Pose next=advance(smithPos,followAction.forward,followAction.turn);
+        if (checkFeasible(1,next)) {
+            const Vec ray=unit(next.angle);
+            const Vec start(next.pos.x()+MUZZLE*ray.x(),next.pos.y()+MUZZLE*ray.y());
+            followAction.fire=followAction.fire && reload==0 && onPath(trace({start,ray,40},9),target);
+            return followAction;
+        }
+    }
+    followFrame=-1;
+    std::array<Vec,horizon+1> foe;
+    foe[0]=enemyPos;
+    for (int k=1;k<=horizon;++k) {
+        const double factor=k<=4 ? 1.0 : 0.5;
+        const Vec next=foe[k-1]+Vec(velocity.x()*factor,velocity.y()*factor);
+        foe[k]=free(next,smithPos.pos) ? next : foe[k-1];
+    }
+
+    double best=-std::numeric_limits<double>::infinity();
+    Action selected;
+    const int delayed=std::max(reload,std::min(due+2,6));
+    // A straight reverse leaves too little room to turn if a pursuer pins us against a wall.
+    // Pick the open side while our gun reloads, then turn back in time to fire.
+    Vec exitDirection;
+    if (range < 5.2 && obs.enemyHp > 10.0) {
+        auto runway = [&](const Vec& lane) {
+            double length = 0.0;
+            for (int step = 1; step <= 12; ++step) {
+                const double along = step * TANK_STEP;
+                if (!free(smithPos.pos + Vec(along * lane.x(), along * lane.y()))) break;
+                length = along;
+            }
+            return length;
+        };
+        const Vec away(-axis.x(), -axis.y());
+        if (runway(away) < 1.75) {
+            double longest = 1.75;
+            for (double angle : {-90.0, 90.0, -52.0, 52.0}) {
+                const Vec lane = unit(bearing(away) + angle);
+                const double length = runway(lane);
+                if (length > longest) {
+                    longest = length;
+                    exitDirection = lane;
+                }
+            }
+        }
+    }
+    const bool canWait = loadedSince < 0 || obs.frame-loadedSince < 3;
+    const bool recentlyHit = obs.selfHp <= 90 && obs.frame-lastCloseHit <= 50 && obs.enemyHp > 10;
+    for (int window=0; window<2; ++window) {
+        if (window && (delayed==reload || since<=3 || !canWait)) continue;
+        const int fireAt=window ? delayed : reload;
+        const bool firstShot = fireAt + (recentlyHit ? 8 : 5) < due && exitDirection.norm() < 0.5;
+        for (double wing : {0.0,-47.0,47.0,-76.0,76.0}) {
+            for (double drive : {-1.0,1.0,0.0}) {
+                // Either continue the manoeuvre, weave while broadside, or reverse
+                // when the opponent fires at our previously observed velocity.
+                for (int pattern : {0,1,2}) {
+                    if (drive==0 && pattern) continue;
+                    std::array<Pose,horizon+1> path;
+                    path[0]=smithPos;
+                    Action first, second;
+                    double value=0;
+                    for (int k=1;k<=horizon;++k) {
+                        const int t=k-1;
+                        double swing=0;
+                        if (t<fireAt) swing=std::min(std::abs(wing),18.0*(fireAt-t));
+                        if (t>fireAt) swing=std::min(std::abs(wing),18.0*(t-fireAt));
+                        const Vec aimAt=t==0 ? target : foe[k];
+                        const double aim=bearing(aimAt-path[t].pos);
+                        const double turn=turnToward(path[t].angle,aim+std::copysign(swing,wing));
+                        const bool reverse=pattern==1 ? (t%2!=0) : pattern==2 && t>=due+1;
+                        const double speed=reverse ? -drive : drive;
+                        path[k]=advance(path[t],speed,turn);
+                        if (k==2) second={speed,turn,fireAt==1};
+                        if (due<=6 && enemyAngle<60 && range<=6.5 && k>=due-2 && k<=due+1) {
+                            // The opponent leads using the velocity from the preceding frame.
+                            const double lateral=std::abs((path[k].pos-path[t].pos)*side);
+                            value+=5.8*std::min(1.0,lateral/0.18);
+                        }
+                        const double gap=(path[k].pos-foe[k]).norm();
+                        // Close during the opponent's reload, leaving enough time to open the gap again.
+                        const double room = firstShot ? std::clamp(0.18*(due-t-3),0.0,1.05) : 0.0;
+                        const double close=std::max(0.0,3.65+(recentlyHit ? 0.6 : 0.0)-room-gap);
+                        value-=2.4*close*close+(firstShot ? 1.2 : 0.48)*std::max(0.0,gap-(4.35-room));
+                        if (k<=5) {
+                            const double worstGap=(path[k].pos-enemyPos).norm()-0.25*k;
+                            value-=3.0*std::max(0.0,3.15-room-worstGap);
+                        }
+                        const double center=(path[k].pos-obs.zone).norm();
+                        value-=0.28*std::max(0.0,center-6.0)+2.0*std::max(0.0,center-obs.zoneRadius+1.0);
+                        if (t==fireAt || t==0) {
+                            const Vec ray=unit(path[k].angle);
+                            const Vec start(path[k].pos.x()+MUZZLE*ray.x(),path[k].pos.y()+MUZZLE*ray.y());
+                            const bool aimed=onPath(trace({start,ray,40.0},9),aimAt);
+                            if (t==fireAt && aimed) value+=5.0-0.38*t;
+                            if (t==0) {
+                                first={speed,turn,fireAt==0 && aimed};
+                                if (first.fire) value += due==0 && enemyAngle<32 && range<4.5 && obs.enemyHp>10
+                                    ? 2.0 : (enemyAngle<32 || since<=3 || range<3.3 ? 10.0 : 4.0);
+                            }
+                        }
+                    }
+                    if (reload >= 3) {
+                        const int travel = std::min(8, reload);
+                        value += 10.0 * ((path[travel].pos - smithPos.pos) * exitDirection);
+                    }
+                    for (const auto& shell : paths) {
+                        double miss=1.0;
+                        const auto count=std::min(shell.samples.size(),size_t(horizon*SUBSTEPS));
+                        for(size_t j=0;j<count;++j)
+                            miss=std::min(miss,(shell.samples[j]-path[1+j/SUBSTEPS].pos).norm());
+                        value-=55.0*std::clamp((0.64-miss)/0.29,0.0,1.0);
+                    }
+                    double risk=0;
+                    for (int fire=due;fire<=std::min(due+3,horizon-3);++fire) {
+                        const Vec source=foe[fire+1];
+                        const Vec distance=path[fire].pos-source;
+                        const double d=std::max(0.01,distance.norm());
+                        const Vec previous=fire==0 ? ownVelocity : path[fire].pos-path[fire-1].pos;
+                        const double ahead=std::clamp(1.08*(d-MUZZLE)/(1.2-previous*(distance/d)),1.0,9.0);
+                        const Vec projected(path[fire].pos.x()+ahead*previous.x(),path[fire].pos.y()+ahead*previous.y());
+                        const double angle=bearing(projected-source);
+                        if (std::abs(std::remainder(angle-obs.enemyHeading,360.0))>TURN_STEP*(fire+1)+9) continue;
+                        const Vec ray=unit(angle);
+                        const Vec start(source.x()+MUZZLE*ray.x(),source.y()+MUZZLE*ray.y());
+                        const Path shell=trace({start,ray,40.0},horizon-fire);
+                        double miss=1.0;
+                        for (size_t j=0;j<shell.samples.size();++j)
+                            miss=std::min(miss,(shell.samples[j]-path[fire+1+j/SUBSTEPS].pos).norm());
+                        const double weight=1.0/(1.0+0.40*(fire-due));
+                        risk=std::max(risk,weight*std::clamp((0.68-miss)/0.32,0.0,1.0));
+                    }
+                    value-=31.0*risk;
+                    if (value>best) {
+                        best=value;
+                        selected=first;
+                        if (due<=6 && range<6.5) {
+                            followFrame=obs.frame+1;
+                            followAction=second;
+                            followFrom=path[1];
+                            followEnemy=foe[1];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return selected;
+}
+
+Action AgentSmith::rangedDuel(const Observation& obs, Vec velocity, double preferred) const {
+    constexpr int horizon = 13;
+    const double range = (enemyPos - smithPos.pos).norm();
+    const int flight = std::clamp(int(std::ceil((range - MUZZLE) / 1.2)), 1, 26);
+    Vec target = enemyPos;
+    for (int k = 0; k < flight; ++k) {
+        const double weight = lateralRuns>=7 && range<8 ? (k==0 ? 1.0 : 0.15) : (k<4 ? 1.0 : 0.65);
+        const Vec kinematicGuess = target + Vec(weight*velocity.x(), weight*velocity.y());
+        const Vec guess = range >= 5.0 && range < 10.0 && k < 3
+            ? forecast[k] : kinematicGuess;
+        if (!free(guess, smithPos.pos)) break;
+        target = guess;
+    }
+    Vec opening;
+    const Vec predictedDirection = unit(bearing(target - smithPos.pos));
+    const Vec muzzle = smithPos.pos + Vec(MUZZLE * predictedDirection.x(), MUZZLE * predictedDirection.y());
+    if (!onPath(trace({muzzle,predictedDirection,40.0},flight+3),target) &&
+        edgeAim(smithPos.pos,enemyPos,opening)) target = opening;
+    const double aim = bearing(target - smithPos.pos);
+    const int reload = std::max(0, int(std::lround(obs.reload * 10)) - 1);
+    const bool ready = reload == 0;
+    const int enemyReady = std::max(0, 14 - (obs.frame - enemyShotFrame));
+    const double inf = std::numeric_limits<double>::infinity();
+    constexpr double sightWeight = 4.0;
+    constexpr int minStill = 9;
+    constexpr double shotRange = 9.0;
+    const bool parked = stationaryFrames >= minStill &&
+        (lateralRuns<7 || stationaryFrames>=12);
+    const int shotStep = std::min(horizon, reload+1);
+    auto seesTank = [&](const Vec& pos, const Vec& tank) {
+        const Vec dir = unit(bearing(tank-pos));
+        const Vec start = pos + Vec(MUZZLE*dir.x(), MUZZLE*dir.y());
+        return onPath(trace({start,dir,40.0},flight+4),tank);
+    };
+    if (stationaryFrames>=15 && range>=7.5 && obs.frame-lastRangedHit<34 &&
+        (!parked || paths.empty()) &&
+        edgeAim(smithPos.pos,enemyPos,opening)) {
+        // An established firing lane survives small aim corrections. Interrupt
+        // it for a real incoming shell, then reacquire the same stationary tank.
+        const double turn=turnToward(smithPos.angle,bearing(opening-smithPos.pos));
+        const Vec ray=unit(smithPos.angle-TURN_STEP*turn);
+        const Vec muzzle(smithPos.pos.x()+MUZZLE*ray.x(),smithPos.pos.y()+MUZZLE*ray.y());
+        return {0,turn,ready && onPath(trace({muzzle,ray,inf},flight+2),enemyPos)};
+    }
+    Action best;
+    double bestScore = -inf;
+    for (double drive : {-1.0, 0.0, 1.0}) {
+        for (double offset : {0.0, -50.0, 50.0, -90.0, 90.0}) {
+            std::array<Pose,horizon+1> track;
+            track[0]=smithPos;
+            double minClearance=1.0, risk=0.0, firstTurn=0;
+            for (int k=1; k<=horizon; ++k) {
+                const double availableTurn = TURN_STEP * std::max(0, reload-k-(lateralRuns>=7 ? 1 : 0));
+                const double steer = turnToward(track[k-1].angle, aim + std::clamp(offset,-availableTurn,availableTurn));
+                if (k==1) firstTurn=steer;
+                track[k]=advance(track[k-1],drive,steer);
+                for (const Path& shell: paths) {
+                    const int end=std::min(int(shell.samples.size()), k*SUBSTEPS);
+                    for (int j=(k-1)*SUBSTEPS; j<end; ++j) {
+                        minClearance=std::min(minClearance,(shell.samples[j]-track[k].pos).norm());
+                    }
+                }
+                // A stopped opponent keeps aiming while it can see us. Keep the barrel
+                // and the opponent in sight through a dodge, especially when our reload ends.
+                if (parked && (k==3 || k==8 || k==shotStep)) {
+                    if (!seesTank(track[k].pos,enemyPos)) risk += sightWeight*(k==shotStep ? 1.5 : 1.0);
+                    if (!seesTank(enemyPos,track[k].pos)) risk += 0.55*sightWeight;
+                }
+                risk += 0.20*std::max(0.0,(track[k].pos-obs.zone).norm()-obs.zoneRadius+1.1);
+            }
+            if (enemyReady < horizon-2) {
+                const Vec source=enemyPos + Vec(velocity.x()*std::min(3,enemyReady),velocity.y()*std::min(3,enemyReady));
+                const Vec ray=unit(bearing(track[enemyReady].pos-source));
+                double nearest=1.0;
+                for (int k=enemyReady+1; k<=horizon; ++k) {
+                    const Vec diff=track[k].pos-source;
+                    const double start=MUZZLE+1.2*(k-enemyReady-1)+SHELL_STEP, along=diff*ray;
+                    nearest=std::min(nearest,std::hypot(diff.cross(ray),along-std::clamp(along,start,start+1.0)));
+                }
+                risk += 2.0*std::max(0.0,0.65-nearest);
+            }
+            const Pose& next=track[1];
+            const Vec ray=unit(next.angle);
+            const Vec start=next.pos+Vec(MUZZLE*ray.x(),MUZZLE*ray.y());
+            const bool aimed=onPath(trace({start,ray,inf},flight+3),target);
+            const double nextRange=(enemyPos-track[horizon].pos).norm();
+            if (lateralRuns>=7 && range<9) {
+                const Vec projected=enemyPos+Vec(4*velocity.x(),4*velocity.y());
+                for (int k=1;k<=6;++k) risk+=0.85*std::max(0.0,3.3-(track[k].pos-projected).norm());
+            }
+            const double guardRange=parked ? std::min(preferred,shotRange) : preferred;
+            double score= -risk -1.4*std::max(0.0,guardRange-nextRange)
+                          -0.42*std::max(0.0,nextRange-guardRange-1.0);
+            score -= 22.0*std::clamp((0.66-minClearance)/0.25,0.0,1.0);
+            if (ready && aimed) score += 6.8;
+            Vec opening;
+            if (!edgeAim(track[8].pos,enemyPos,opening)) score-=3.0;
+            if (drive==0) score+=0.03;
+            if (score>bestScore) { bestScore=score; best={drive,firstTurn,ready&&aimed}; }
+        }
+    }
+    if (lateralRuns < 7 && stationaryFrames >= 5 && range < 6.5 && range > 2.6) {
+        const Vec toward = (enemyPos-smithPos.pos)/range;
+        const Vec across(-toward.y(),toward.x());
+        const int last = obs.frame-enemyShotFrame;
+        const bool inSight = unit(obs.enemyHeading)*toward < -0.87;
+        if (inSight && last<30 && enemyReady<=4)
+            best = evadeBeforeShot(obs,toward,across,best);
+        Pose next=smithPos;
+        for (int tick=1; tick<=8 && !paths.empty(); ++tick) {
+            next=advance(next,best.forward,tick==1 ? best.turn : 0.0);
+            if (!checkFeasible(tick,next)) {best=evadeIncoming(obs,best,9);break;}
+        }
+        next=advance(smithPos,best.forward,best.turn);
+        const Vec dir=unit(next.angle);
+        const Vec start(next.pos.x()+MUZZLE*dir.x(),next.pos.y()+MUZZLE*dir.y());
+        best.fire=ready && onPath(trace({start,dir,40},flight+2),enemyPos);
+    }
+    return best;
+}
+
+Action AgentSmith::dodgeReload(const Observation& obs, Action planned, int reload, int enemyReady) const {
+    constexpr int horizon = 9;
+    const Vec toEnemy = enemyPos - smithPos.pos;
+    const double range = toEnemy.norm();
+    const double direct = bearing(toEnemy);
+    const double enemyAngle = std::abs(std::remainder(obs.enemyHeading - bearing(smithPos.pos-enemyPos),360.0));
+    const bool facingUs = enemyAngle < TURN_STEP*(enemyReady+1) + 18.0;
+    const bool underFire = obs.selfHp<=80 && obs.frame-lastCloseHit <= 45 && obs.enemyHp > 10.0;
+    Action choice = planned;
+    double best = -std::numeric_limits<double>::infinity();
+    // Model discrete movement before the next enemy shot and compare the clearance
+    // at the exact frame when the observed shell or the predicted shot can reach us.
+    for (double offset : {0.0, -55.0, 55.0, -90.0, 90.0}) {
+        for (double speed : {-1.0, 1.0}) {
+            for (bool reverse : {false, true}) {
+                std::array<Pose, horizon + 1> track;
+                track[0] = smithPos;
+                double firstTurn = 0, firstSpeed = speed, cost = 0;
+                for (int k = 1; k <= horizon; ++k) {
+                    const Vec target = forecast[std::min(k, 4) - 1];
+                    const bool prepareShot = k >= reload - 2;
+                    const double heading = prepareShot ? bearing(target - track[k-1].pos) : direct + offset;
+                    const double steer = turnToward(track[k-1].angle, heading);
+                    const double drive = reverse && k > enemyReady ? -speed : speed;
+                    track[k] = advance(track[k-1], drive, steer);
+                    if (k == 1) { firstTurn = steer; firstSpeed = drive; }
+                    if (!checkFeasible(k, track[k])) cost += 11.0;
+                    cost += 0.8 * std::max(0.0, (track[k].pos - obs.zone).norm() - obs.zoneRadius + 0.65);
+                    const double gap = (track[k].pos-target).norm();
+                    if (facingUs && k >= enemyReady-2 && k <= enemyReady+2)
+                        cost += 2.8 * std::max(0.0,(underFire ? 3.35 : 2.65)-gap);
+                    if (k == std::min(horizon,reload+1)) {
+                        const Vec line = target - track[k].pos;
+                        cost += 0.035 * std::abs(std::remainder(bearing(line) - track[k].angle, 360.0));
+                        cost += 1.6 * std::abs(line.norm() - (underFire ? 2.8 : 2.3));
+                    }
+                }
+                for (int fire : {enemyReady, enemyReady + 1}) {
+                    if (fire >= horizon-1) continue;
+                    const Vec origin = forecast[std::min(fire,3)];
+                    const Vec speedBefore = fire ? track[fire].pos - track[fire-1].pos : ownVelocity;
+                    const double lead = 0.37 * range;
+                    const Vec aim = track[fire].pos + Vec(lead*speedBefore.x(), lead*speedBefore.y());
+                    const double angle = bearing(aim - origin);
+                    const double reach = (fire+1) * TURN_STEP;
+                    if (std::abs(std::remainder(angle-obs.enemyHeading,360.0)) > reach+6.0) continue;
+                    const Vec ray = unit(angle);
+                    double miss = 1;
+                    for (int k=fire+1; k<=horizon; ++k) {
+                        const Vec delta = track[k].pos-origin;
+                        const double begin = MUZZLE + (k-1-fire)*1.2 + SHELL_STEP;
+                        const double along = delta*ray;
+                        miss = std::min(miss, std::hypot(delta.cross(ray), along-std::clamp(along,begin,begin+1.0)));
+                    }
+                    cost += (fire==enemyReady ? 13.0 : 5.0) * std::clamp((0.62-miss)/0.38,0.0,1.0);
+                }
+                double value = -cost;
+                if (firstSpeed==planned.forward && std::abs(firstTurn-planned.turn)<0.1) value += 0.2;
+                if (value > best) { best=value; choice={firstSpeed, firstTurn, false}; }
+            }
+        }
+    }
+    return choice;
+}
+
+Action AgentSmith::fightClose(const Observation& obs, Vec velocity, Action planned) const {
+    const Vec toEnemy = enemyPos - smithPos.pos;
+    const double range = toEnemy.norm();
+    const double shellSpeed = SUBSTEPS * SHELL_STEP;
+    const int flight = std::clamp(int(std::ceil((range - MUZZLE - 0.2) / shellSpeed)), 1, 6);
+    const int since = obs.frame - enemyShotFrame;
+    const int reload = std::max(0, int(std::lround(obs.reload * 10)) - 1);
+    Vec future = enemyPos;
+    for (int k = 1; k <= flight; ++k) {
+        const Vec p = future + velocity;
+        if (!free(p, smithPos.pos)) break;
+        future = p;
+    }
+    if (range < 8) future=forecast[std::min(4,flight)-1];
+    const double aim = bearing(future - smithPos.pos);
+    const double turn = turnToward(smithPos.angle, aim);
+    const double inf = std::numeric_limits<double>::infinity();
+    const int untilEnemy = std::max(0, 14 - since);
+    if (range > 1.05 && range < 4.6 && reload >= 3 &&
+        (untilEnemy <= std::min(6,reload-1) || (!paths.empty() && since <= 2)))
+        return dodgeReload(obs, planned, reload, untilEnemy);
+    // Use the time before our next shot to cross the opponent's line of fire.
+    // The chassis needs five frames for a right-angle turn back to its firing heading.
+    if (range > 5.25 && reload > 5 && untilEnemy <= 2) {
+        return evadeBeforeShot(obs, toEnemy / range, Vec(-toEnemy.y()/range, toEnemy.x()/range), planned);
+    }
+    const Vec enemyRay = unit(obs.enemyHeading);
+    const double broadside = std::abs(enemyRay.cross(toEnemy / range));
+    // Through the middle of a reload an opponent can already be moving sideways.
+    // Carry a loaded shot forward until its chassis lines up for the next shot.
+    const bool hold = range > 3.0 && range < 7 && since >= 3 && since <= 11
+                      && broadside > 0.34 && (ownVelocity - velocity) * (toEnemy / range) > -0.06;
+    const double closing = (ownVelocity - velocity) * (toEnemy / range);
+    const bool aboutToReach = range > 2.6 && range < 6.5 &&
+                              (range - 2.35) < 13.5 * std::max(0.17, closing);
+    const bool canCashShot = range <= 2.95 && (untilEnemy >= 4 || obs.enemyHp <= 10.0);
+    const bool saveShot = obs.enemyHp>10.0 && !canCashShot && (hold || aboutToReach);
+    // Cross the line at an angle before the enemy next fires. Test both sides
+    // because a wall can prevent a diagonal move that looks clear in open space.
+    if (range > 3.25 && range < 7.0 && untilEnemy <= 3 && since >= 8 && (saveShot || reload > 2)) {
+        const double direct = bearing(toEnemy);
+        const Vec across(-toEnemy.y()/range, toEnemy.x()/range);
+        Action cross = planned;
+        double bestCross = -inf;
+        for (double sign : {-1.0, 1.0}) {
+            const double goal = direct + sign * 58.0;
+            Pose pose = smithPos;
+            const double initial = turnToward(smithPos.angle, goal);
+            double risk = 0;
+            for (int k = 1; k <= 4; ++k) {
+                pose = advance(pose, 1.0, turnToward(pose.angle, goal));
+                if (!checkFeasible(k, pose)) risk += 7.0;
+            }
+            const Vec travel = pose.pos - smithPos.pos;
+            double value = 1.2 * std::abs(travel * across) + 0.8 * (travel * (toEnemy / range)) - risk;
+            value += 0.15 * (ownVelocity * across) * (travel * across);
+            if (value > bestCross) { bestCross = value; cross = {1, initial, false}; }
+        }
+        return cross;
+    }
+    double best = -inf;
+    Action chosen = planned;
+    for (double speed : {-1.0, 0.0, 1.0}) {
+        for (double steer : {turn, -1.0, 0.0, 1.0}) {
+            Pose pose = advance(smithPos, speed, steer);
+            const Vec ray = unit(pose.angle);
+            const Vec muzzle = pose.pos + Vec(MUZZLE * ray.x(), MUZZLE * ray.y());
+            const Path shot = trace({muzzle, ray, inf}, 5);
+            double miss = 1.5;
+            for (size_t i = 0; i < shot.samples.size(); ++i) {
+                const Vec target = forecast[std::min<size_t>(i / SUBSTEPS, 3)];
+                miss = std::min(miss, (shot.samples[i] - target).norm());
+            }
+            const double presentMiss = std::abs((enemyPos - muzzle).cross(ray));
+            const bool turningOntoTarget = range < 2.65 && presentMiss > 0.23
+                && std::abs(std::remainder(bearing(enemyPos - pose.pos) - pose.angle, 360.0)) > 13.0;
+            const bool hit = miss < (turningOntoTarget ? 0.24 : HIT_RADIUS);
+            const double error = std::abs(std::remainder(bearing(future - pose.pos) - pose.angle, 360.0));
+            double value = (reload == 0 && hit && !saveShot ? 6.0 : 0.0) - 1.4 * miss - 0.035 * error;
+            // A close pass is valuable while our gun can score a hit. Leave room
+            // for lateral movement by the time the other tank can shoot back.
+            const bool firstShot = untilEnemy > reload + 3 || obs.enemyHp <= 10.0;
+            const bool underFire = obs.selfHp<=80 && obs.frame-lastCloseHit <= 45 && obs.enemyHp > 10.0;
+            const double preferred = firstShot ? 1.95 : (underFire ? 3.2 : 2.55);
+            for (int k = 1; k <= 5; ++k) {
+                if (!checkFeasible(k, pose)) value -= 9.0;
+                const Vec target = forecast[std::min(k, 4) - 1];
+                const double gap = (target - pose.pos).norm();
+                if (k == 4) value -= 2.8 * std::abs(gap - preferred);
+                if (range < 2.7 && reload <= 5) {
+                    const double angleError = std::abs(std::remainder(bearing(target - pose.pos) - pose.angle, 360.0));
+                    if (k <= reload + 1) value -= 0.025 * angleError;
+                    value -= (firstShot ? 1.4 : 3.1) * std::max(0.0, (firstShot ? 1.5 : 2.2) - gap);
+                }
+                value -= 0.35 * std::max(0.0, (pose.pos - obs.zone).norm() - obs.zoneRadius + 0.6);
+                pose = advance(pose, speed, turnToward(pose.angle, bearing(target - pose.pos)));
+            }
+            if (steer == turn) value += 0.09;
+            if (value > best) {
+                best = value;
+                chosen = {speed, steer, reload == 0 && hit && !saveShot};
+            }
+        }
+    }
+    if (range > 3.0 && !paths.empty()) {
+        Pose pose = smithPos;
+        for (int k = 1; k <= 5; ++k) {
+            pose = advance(pose, chosen.forward, k == 1 ? chosen.turn : 0.0);
+            if (checkFeasible(k, pose)) continue;
+            const Action dodge = evadeIncoming(obs, chosen, 7);
+            const Pose next = advance(smithPos, dodge.forward, dodge.turn);
+            const Vec ray = unit(next.angle);
+            const Vec muzzle = next.pos + Vec(MUZZLE * ray.x(), MUZZLE * ray.y());
+            const bool linedUp = onPath(trace({muzzle, ray, inf}, flight + 1), future);
+            return {dodge.forward, dodge.turn, reload == 0 && !saveShot && linedUp};
+        }
+    }
+    return chosen;
+}
+
+Action AgentSmith::decide(const Observation& obs) {
+    if (!obs.enemyAlive) return {};
+    const int span=obs.frame-previousFrame;
+    const Vec motion=previousFrame>=0 && span>0 && span<=3 ? (obs.enemy-enemyPos)/span : Vec();
+    plannedSkirmish=false;
+    const Action action=planAction(obs);
+    const double gap=(obs.enemy-obs.self.pos).norm();
+    if (!paths.empty() && rangedContact>=0 && (lateralRuns<7 || stationaryFrames>=12) && gap>=6.5)
+        return clearIncomingLine(obs,action,motion);
+    if (!action.fire && obs.reload>0.1 && obs.reload<=0.3 && stationaryFrames>=6 &&
+        gap>=6.5 && (lateralRuns<7 || stationaryFrames>=15)) {
+        // Repeating a lined-up fire command during the last two reload ticks lets
+        // the server fire on time if it has to reuse the preceding action.
+        const Pose next=advance(smithPos,action.forward,action.turn);
+        const Vec ray=unit(next.angle);
+        const Vec start=next.pos+Vec(MUZZLE*ray.x(),MUZZLE*ray.y());
+        if (onPath(trace({start,ray,40.0},int(std::ceil(gap/1.2))+3),enemyPos))
+            return {action.forward,action.turn,true};
+    }
+    if (plannedSkirmish) return guardShot(obs,motion,action);
+    const double contactRange = rangedContact<0 ? 4.25 : 3.25;
+    if (gap>=contactRange || obs.reload>0.1) contactReadyStart=-1;
+    else if (contactReadyStart<0) contactReadyStart=obs.frame;
+    const int maxHold = rangedContact<0 ? 5 : 20;
+    const bool overdue=contactReadyStart>=0 && obs.frame-contactReadyStart>=maxHold;
+    if (headingForZone && rangedContact>=0) return guardShot(obs,motion,action);
+    if (crossingBeforeEnemyShot(obs) && !action.fire) return guardShot(obs,motion,action);
+    if (rangedContact>=0 || overdue) return guardShot(obs,motion,closeShot(obs,action,motion));
+    if (rangedContact<0 && obs.selfHp<=80 && obs.frame-lastCloseHit<=45 && gap<3.6)
+        return guardShot(obs,motion,action);
+    return action;
+}
+
+Action AgentSmith::planAction(const Observation& obs) {
+    if (!obs.enemyAlive) return {};
+    if (obs.reload > 0.1) loadedSince = -1;
+    else if (loadedSince < 0) loadedSince = obs.frame;
+    const bool waitingForShot = loadedSince >= 0 && obs.frame - loadedSince >= 6;
+    const int span = obs.frame - previousFrame;
+    observeCornerShot(obs, span);
+    if (span == 1 && previousFrame >= 0 && obs.reload > 1.49) {
+        // The observed reload confirms that the server applied the shot.
+        auto& previous = motionSamples[previousFrame % motionSamples.size()];
+        const Vec line = previous.position - smithPos.pos;
+        if (previous.frame == previousFrame && line.norm() > 0.1) {
+            const Vec axis = line / line.norm();
+            const Vec ray = unit(obs.self.angle);
+            previous.fired = ray * axis > 0.5;
+            if (previous.fired)
+                previous.aimOffset = (obs.self.pos-smithPos.pos)*previous.side +
+                    ((previous.position-obs.self.pos)*axis)*(ray*previous.side)/(ray*axis);
+        }
+    }
+    const Vec positionBeforeShot=smithPos.pos;
+    const Vec velocityBeforeShot=ownVelocity;
+    ownVelocity = previousFrame >= 0 && span > 0 && span <= 3 ? (obs.self.pos - smithPos.pos) / span : Vec();
+    smithPos = obs.self;
+    Vec motion;
+    if (previousFrame >= 0 && span > 0 && span <= 3) motion = (obs.enemy - enemyPos) / span;
+    stationaryFrames = span == 1 && previousFrame >= 0 && motion.norm() < 0.025 ? std::min(100, stationaryFrames + 1) : 0;
+    if (lastShot.arrival >= 0 && obs.frame >= lastShot.arrival) {
+        // Score forecasts against the observed lateral movement after a delivered shot.
+        if (span > 0 && span <= 3 && obs.reload > 0.1) {
+            const Vec atArrival = obs.enemy - Vec(motion.x() * (obs.frame - lastShot.arrival),
+                                                  motion.y() * (obs.frame - lastShot.arrival));
+            const double travel = (atArrival - lastShot.start) * lastShot.sideways;
+            auto& aimScores = aimScoresBySpeed[lastShot.speedBand];
+            for (size_t i = 0; i < leadFactors.size(); ++i) {
+                double miss = std::abs(travel - lastShot.projectedTravel * leadFactors[i]);
+                aimScores[i] = 0.85 * aimScores[i] + std::max(0.0, 1 - miss / HIT_RADIUS);
+            }
+        }
+        lastShot.arrival = -1;
+    }
+    // A shell deals 10 HP. Zone damage alone is below the threshold over three frames.
+    if (span > 3) hitDeadline = -1;
+    if (hitDeadline >= 0 && span > 0) {
+        if (previousEnemyHp - obs.enemyHp > 5.0) {
+            missScore = std::max(0, missScore - 2);
+            hitDeadline = -1;
+        } else if (obs.frame >= hitDeadline) {
+            missScore = std::min(8, missScore + 1);
+            hitDeadline = -1;
+        }
+    }
+    const bool dealtDamage = previousEnemyHp - obs.enemyHp > 5.0 && previousFrame >= 0;
+    if (dealtDamage) lastDamageFrame = obs.frame;
+    previousEnemyHp = obs.enemyHp;
+    // A newly fired shell has travelled six substeps from the muzzle in the latest snapshot.
+    for (const Shell& shell : obs.incoming) {
+        const Vec fromEnemy = shell.pos - obs.enemy;
+        const double along = fromEnemy * shell.direction;
+        if (std::abs(along - (MUZZLE + SUBSTEPS * SHELL_STEP)) < 0.025 &&
+            std::abs(fromEnemy.cross(shell.direction)) < 0.025) {
+            enemyShotFrame = obs.frame;
+            const Vec line=positionBeforeShot-obs.enemy;
+            const double gap=line.norm();
+            if (!observedLead && obs.frame<=55 && previousFrame>=1 && span==1 && gap>10.0) {
+                const double radial=velocityBeforeShot*(line/gap);
+                const double lead=std::min(24.0,1.08*(gap-MUZZLE)/(1.2-radial));
+                const Vec projected(line.x()+lead*velocityBeforeShot.x(),line.y()+lead*velocityBeforeShot.y());
+                const double directMiss=std::abs(line.cross(shell.direction));
+                const double leadMiss=std::abs(projected.cross(shell.direction));
+                if (line*shell.direction>0 && directMiss>0.70 && leadMiss<std::min(0.40,0.5*directMiss))
+                    observedLead=true;
+            }
+        }
+    }
+    if (span == 1 && previousSelfHp - obs.selfHp > 5 && (obs.enemy-obs.self.pos).norm() < 4.0) {
+        lastCloseHit = obs.frame;
+        if (obs.frame-enemyShotFrame >= 15 && (obs.enemy-obs.self.pos).norm() < 3.0)
+            enemyShotFrame = obs.frame;
+    }
+    previousSelfHp = obs.selfHp;
+    enemyTurn = previousFrame >= 0 && span > 0 && span <= 3 ? std::remainder(obs.enemyHeading - previousEnemyHeading, 360.0) / span : 0.0;
+    previousEnemyHeading = obs.enemyHeading;
+    previousFrame = obs.frame;
+    enemyPos = obs.enemy;
+    Vec toEnemy = enemyPos - smithPos.pos;
+    const double distance = toEnemy.norm();
+    const Vec direction = unit(bearing(toEnemy));
+    Vec muzzle = smithPos.pos + Vec(MUZZLE * direction.x(), MUZZLE * direction.y());
+    const double unlimited = std::numeric_limits<double>::infinity();
+    const int flight = int(std::ceil(distance / (SHELL_STEP * SUBSTEPS))) + 1;
+    bool clear = onPath(trace({muzzle, direction, unlimited}, flight), enemyPos);
+    if (clear) lastClearLine = obs.frame;
+    const int arrival = std::max(1, int(std::ceil((distance - MUZZLE) / (SHELL_STEP * SUBSTEPS))));
+    const Vec sideways(-direction.y(), direction.x());
+    const int slot = obs.frame % 3;
+    const Vec recentMotion = historyFrames[slot] == obs.frame - 3 ? (enemyPos - enemyHistory[slot]) / 3.0 : motion;
+    recentEnemyMotion = recentMotion;
+    enemyHistory[slot] = enemyPos;
+    historyFrames[slot] = obs.frame;
+    if (dealtDamage && distance >= 6.5) lastRangedHit = obs.frame;
+    const Vec observedHeading=unit(obs.enemyHeading);
+    const double forwardSpeed=motion*observedHeading;
+    const bool measuredThrottle=span==1 && forwardSpeed>0.035 && forwardSpeed<0.216 &&
+                                std::abs(motion.cross(observedHeading))<0.006;
+    slowApproachFrames=measuredThrottle ? slowApproachFrames+1 : 0;
+    // The observed turn and travel distinguish a throttled turn from a full-speed
+    // move that slid along a wall. This is also visible after a missed opening frame.
+    const bool throttledTurn = span == 1 && std::abs(enemyTurn) > 17.6 &&
+        forwardSpeed > 0.145 && forwardSpeed < 0.218 &&
+        std::abs(motion.cross(observedHeading)) < 0.006 &&
+        std::abs(motion.x()) > 0.01 && std::abs(motion.y()) > 0.01;
+    if (throttledTurn) {
+        if (rangedContact < 0) rangedContact = obs.frame;
+        lateralRuns = std::max(lateralRuns, 7);
+    }
+    if (span==1 && distance<20 && motion.norm()>0.218 && std::abs(motion*sideways)>0.125)
+        lateralRuns=std::min(30,lateralRuns+1);
+    // A tank that follows a line behind a wall can reach us before its first shot.
+    // Recognize the sustained straight approach while there is still room to withdraw.
+    if (rangedContact<0 && obs.frame<=70 && enemyShotFrame<0) {
+        if (span!=1) openingMoves.fill(0);
+        const double rotation=std::abs(enemyTurn);
+        const bool fullForward=forwardSpeed>0.21 && std::abs(motion.cross(observedHeading))<0.014;
+        openingMoves[obs.frame%openingMoves.size()] = (fullForward ? 1 : 0) | (rotation<0.24 ? 2 : 0) |
+                                                     (rotation>2.5 && rotation<16.0 ? 4 : 0);
+        if (obs.frame>=16 && distance<20.0) {
+            int forward=0, straight=0, steering=0;
+            for (const auto step:openingMoves) {
+                forward+=bool(step&1);straight+=bool(step&2);steering+=bool(step&4);
+            }
+            if (forward>=13 && straight>=14 && steering>=1) rangedContact=obs.frame;
+        }
+    }
+    if (rangedContact<0 && ((enemyShotFrame==obs.frame && obs.frame<=12) || slowApproachFrames>=3))
+        rangedContact=obs.frame;
+    // Some opponents fire from cover without an observable throttled turn. Use
+    // their measured lead line before committing to a point-blank exchange.
+    if (rangedContact<0 && observedLead && (distance<12.0 || obs.frame>=55)) {
+        rangedContact=obs.frame;
+        lateralRuns=std::max(lateralRuns,7);
+    }
+    const double radialSpeed = motion * direction;
+    const double lateralSpeed = motion * sideways;
+    const Vec enemyAxis = unit(obs.enemyHeading);
+    const double mirror = std::abs(lateralSpeed) > 0.035 ? std::copysign(1.0, lateralSpeed) :
+                          (enemyAxis * sideways < 0 ? -1.0 : 1.0);
+    auto& sample = motionSamples[obs.frame % motionSamples.size()];
+    sample = {obs.frame, distance, lateralSpeed * mirror, (recentMotion * sideways) * mirror,
+              radialSpeed, (enemyAxis * sideways) * mirror, enemyAxis * direction, mirror, enemyPos, sideways, false};
+    const double shellSpeed = SUBSTEPS * SHELL_STEP;
+    const int travelFrames = std::max(1, int(std::ceil((distance - MUZZLE - 0.15) / (shellSpeed - radialSpeed))));
+    const double projectedTravel = lateralSpeed * travelFrames;
+    if (clear && distance < 12 && span == 1)
+        meanLateralSpeed += 0.08 * (std::abs(lateralSpeed) - meanLateralSpeed);
+    if (obs.reload > 1.4) selfShotFrame=obs.frame;
+    if (distance < 10) predictMotion(obs,motion);
+    const bool trackAim = distance >= 2 && distance < 8 && std::abs(projectedTravel) > 0.15;
+    const size_t speedBand = std::abs(lateralSpeed) > 0.14 ? 1 : 0;
+    const auto& aimScores = aimScoresBySpeed[speedBand];
+    Vec target = enemyPos;
+    Action action;
+    const double zoneMargin = obs.zoneRadius - (smithPos.pos - obs.zone).norm();
+    const double centerDistance = (smithPos.pos - obs.zone).norm();
+    const bool reachedInnerZone = rangedContact>=0 && centerDistance<2.15 &&
+        zoneMargin>0.65;
+    if (headingForZone && ((smithPos.pos-zoneGoal).norm()<0.48 || reachedInnerZone))
+        headingForZone=false;
+    const bool shrinkingDuel = rangedContact >= 0 && lateralRuns >= 7 &&
+        obs.zoneRadius < 16.0 && centerDistance > 3.2 && zoneMargin < 5.7;
+    if (!headingForZone && centerDistance > 2.7 && (shrinkingDuel || zoneMargin < 1.3 ||
+        (obs.zoneRadius < 19.99 && zoneMargin < 4.2))) {
+        zoneGoal = safeZoneGoal(obs);
+        headingForZone = true;
+    }
+    const bool returning = headingForZone || zoneMargin < 0.45;
+    // Aim at an opening if the moving opponent can reach it before a shell arrives.
+    if (!clear && distance < 18 && edgeAim(smithPos.pos, enemyPos, target)) clear = true;
+    if (!clear && distance < 25) {
+        const Vec axis = unit(obs.enemyHeading);
+        const double sign = motion * axis < 0 ? -1.0 : 1.0;
+        for (const Vec& velocity : {motion, Vec(sign * TANK_STEP * axis.x(), sign * TANK_STEP * axis.y()),
+                                    Vec(-sign * TANK_STEP * axis.x(), -sign * TANK_STEP * axis.y())}) {
+            if (velocity.norm() < 0.04) continue;
+            Vec future = enemyPos;
+            for (int i = 0; i < std::min(travelFrames + 1, 11); ++i) {
+                Vec next = future + velocity;
+                if (!free(next, smithPos.pos)) break;
+                future = next;
+                if (i + 2 < std::min(travelFrames, 10)) continue;
+                const Vec ray = unit(bearing(future - smithPos.pos));
+                const Vec origin = smithPos.pos + Vec(MUZZLE * ray.x(), MUZZLE * ray.y());
+                if (onPath(trace({origin, ray, unlimited}, flight + 1), future)) {
+                    target = future;
+                    clear = true;
+                    break;
+                }
+            }
+            if (clear) break;
+        }
+    }
+    if (obs.frame == 0 && !clear && distance > 16.0) {
+        // Choose an open lane ahead before taking the first turn around cover.
+        const Vec flank = smithPos.pos + Vec(5.0*direction.x(),5.0*direction.y());
+        double best = std::numeric_limits<double>::infinity();
+        for (int y = std::max(1,int(flank.y())-2); y <= std::min(int(grid.size())-2,int(flank.y())+2); ++y) {
+            for (int x = std::max(1,int(flank.x())-2); x <= std::min(int(grid[0].size())-2,int(flank.x())+2); ++x) {
+                if (wall(x,y)) continue;
+                const Vec candidate(x+0.5,y+0.5);
+                const Vec source = candidate + Vec(MUZZLE*direction.x(),MUZZLE*direction.y());
+                const auto lane = trace({source,direction,25.0},20);
+                const double cost = (candidate-flank).norm() - 0.018*lane.samples.size();
+                if (cost < best) { openingLane = candidate; best = cost; }
+            }
+        }
+        if (std::isfinite(best)) openingUntil = 20;
+    }
+    if (openingUntil > obs.frame && !clear && enemyShotFrame<0 && obs.incoming.empty() && !returning) {
+        if ((openingLane-smithPos.pos).norm()>0.55) return approach(openingLane);
+        openingUntil = -1;
+    }
+    const int sinceShot = obs.frame - enemyShotFrame;
+    const bool pressing = clear && !returning && missScore >= 2 && distance < 8.5 &&
+                          (sinceShot < 10 || unit(obs.enemyHeading) * direction > -0.82 || distance > 4.0);
+    if (returning) {
+        action = approach(headingForZone ? zoneGoal : obs.zone);
+    } else if (clear) {
+        if (target == enemyPos && distance >= 1.0 && distance < 16) {
+            auto best = std::max_element(aimScores.begin(), aimScores.end());
+            double factor = leadFactors[best - aimScores.begin()];
+            if (*best < 0.5) factor = 0.8;
+            double offset = projectedTravel * factor;
+            if (meanLateralSpeed > 0.1 && std::abs(lateralSpeed) > 0.12 && lateralSpeed * (recentMotion * sideways) > 0)
+                offset = 0.85 * projectedTravel;
+            if (obs.reload <= 0.1 && distance >= 3.8 && distance < 8 && (meanLateralSpeed < 0.09 || missScore >= 3)) {
+                offset = dodgeAim(obs, motion, sideways, offset, flight + 2);
+            }
+            if (stationaryFrames >= 5 && missScore == 0) offset = 0;
+            if (distance < 4.0) {
+                const double drift = recentMotion * sideways;
+                const double estimate = 0.55 * lateralSpeed + 0.45 * drift;
+                offset = std::clamp(0.65 * travelFrames * estimate, -0.25, 0.25);
+            }
+            if (distance < 10 && obs.reload <= 0.6)
+                offset = recallLead(sample, std::min(10, travelFrames), offset);
+            Vec predicted = enemyPos + Vec(sideways.x() * offset, sideways.y() * offset);
+            double nextAim = bearing(predicted - smithPos.pos);
+            Vec ray = unit(nextAim);
+            Vec start = smithPos.pos + Vec(MUZZLE * ray.x(), MUZZLE * ray.y());
+            if (onPath(trace({start, ray, unlimited}, flight), predicted)) {
+                target = predicted;
+            }
+        }
+        action.turn = turnToward(smithPos.angle, bearing(target - smithPos.pos));
+        double afterTurn = smithPos.angle - action.turn * TURN_STEP;
+        Vec firedDirection = unit(afterTurn);
+        Vec start = smithPos.pos + Vec(MUZZLE * firedDirection.x(), MUZZLE * firedDirection.y());
+        action.fire = obs.reload <= 0.1 && onPath(trace({start, firedDirection, unlimited}, flight), target);
+    } else {
+        action = approach(firingPosition(obs, 4.1));
+    }
+
+    if (clear && !returning && distance < 30) {
+        // Close the gap against opponents that sidestep only after a shot.
+        const double preferred = pressing ? 1.7 : (missScore >= 1 && meanLateralSpeed < 0.15 ? 3.15 : 4.5);
+        if ((!pressing || distance < preferred) && radialSpeed < -0.13 && distance < 4.0) action.forward = -1;
+        else if (motion.norm() < 0.04 && missScore < 1 && distance < preferred) action.forward = -1;
+        else if (distance > preferred + 0.35) action.forward = 1;
+        else if (distance < preferred - 0.35) action.forward = -1;
+
+        if (!pressing && distance < 16 && obs.reload > 0.55 && meanLateralSpeed < 0.15 &&
+            (distance > 5.2 || stationaryFrames < 6 || missScore > 0)) {
+            if (obs.reload > 1.4) orbitSign *= -1;
+            const double angle = std::clamp(90.0 - 25.0 * (distance - preferred), 0.0, 105.0);
+            const double turn = turnToward(smithPos.angle, bearing(toEnemy) + orbitSign * angle);
+            const Vec dir = unit(smithPos.angle - turn * TURN_STEP);
+            if (!free(smithPos.pos + Vec(dir.x() * TANK_STEP, dir.y() * TANK_STEP))) orbitSign *= -1;
+            action = {1, turn, false};
+        }
+    }
+    // Back out of close quarters without first turning the front of the tank toward the enemy.
+    if (!returning && distance < 4.7 && missScore == 0 && (stationaryFrames >= 6 || (!clear && distance < 3.6)) &&
+        (sinceShot < 9 || distance < 3.6)) {
+        const double away = bearing(smithPos.pos - enemyPos);
+        const double difference = std::remainder(away - smithPos.angle, 360.0);
+        const double speed = std::abs(difference) < 90 ? 1 : -1;
+        const double turn = turnToward(smithPos.angle, speed > 0 ? away : away + 180);
+        const Pose next = advance(smithPos, speed, turn);
+        if ((next.pos - enemyPos).norm() > distance + 0.03)
+            action = {speed, turn, action.fire && std::abs(turn - action.turn) < 0.02};
+    }
+    if (!returning && clear && distance < 4.6 && sinceShot >= 9 &&
+        std::abs(std::remainder(obs.enemyHeading - bearing(smithPos.pos - enemyPos), 360.0)) < 95) {
+        action = evadeBeforeShot(obs, direction, sideways, action);
+    }
+    auto aimAndFire = [&](Action move) {
+        move.fire = false;
+        if (!clear || (obs.reload > 0.55 && !pressing)) return move;
+        const bool ready = obs.reload <= 0.1;
+        const Pose planned = advance(smithPos, move.forward, move.turn);
+        const double turn = turnToward(smithPos.angle, bearing(target - planned.pos));
+        const bool threatened = distance < 4.5 && sinceShot >= 9 &&
+                                unit(obs.enemyHeading) * direction < -0.88;
+        Action best = move;
+        double bestScore = -std::numeric_limits<double>::infinity();
+        // Compare the planned dodge with aiming while advancing, reversing or braking.
+        for (const Action& test : {move, Action{move.forward, turn}, Action{-1, turn},
+                                  Action{1, turn}, Action{0, turn}}) {
+            const Pose next = advance(smithPos, test.forward, test.turn);
+            const Vec ray = unit(next.angle);
+            const Vec start = next.pos + Vec(MUZZLE * ray.x(), MUZZLE * ray.y());
+            const double miss = std::abs((target - start).cross(ray));
+            const bool centred = loadedSince < 0 || obs.frame - loadedSince >= 2 ||
+                                 miss < (distance < 4 ? 0.16 : 0.19);
+            const bool linedUp = centred && onPath(trace({start, ray, unlimited}, flight + 1), target);
+            double score = (linedUp ? 2.4 : 0.0) - (waitingForShot ? 0.08 : 0.016) * std::abs(std::remainder(bearing(target - next.pos) - next.angle, 360.0));
+            if (linedUp) score -= 2.5 * miss;
+            if (test.forward == move.forward) score += 0.2;
+            if (pressing && distance > 1.7) {
+                score += 3.6 * (distance - (next.pos - enemyPos).norm());
+            }
+            if (test.turn == move.turn) score += threatened && !waitingForShot ? 2.3 : 0.15;
+            if (returning) score -= 12 * std::max(0.0, (next.pos - obs.zone).norm() - (planned.pos - obs.zone).norm());
+            if (!paths.empty() && (test.turn != move.turn || test.forward != move.forward)) {
+                Pose pose = next;
+                for (int tick = 1; tick <= 9; ++tick) {
+                    if (!checkFeasible(tick, pose)) {
+                        score -= 12.0;
+                        break;
+                    }
+                    pose = advance(pose, test.forward, 0.0);
+                }
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = {test.forward, test.turn, ready && linedUp};
+            }
+        }
+        if (best.fire) {
+            if (distance >= 2.0 && distance <= 10) hitDeadline = obs.frame + arrival + 2;
+            if (trackAim) lastShot = {obs.frame + travelFrames, enemyPos, sideways, projectedTravel, speedBand};
+        }
+        return best;
+    };
+    paths.clear();
+    for (const Shell& shell : obs.incoming) paths.push_back(trace(shell, DODGE_FRAMES));
+    if (returning) {
+        // Finish a low-HP opponent inside the zone while it is safe to turn.
+        // A route waypoint can point away from a target less than one cell away.
+        const int remainingShots=int(std::ceil(obs.enemyHp/10.0));
+        const double shotTicks=15.0*std::max(0,remainingShots-1)+10.0*obs.reload+6.0;
+        const double radiusAtFinish=std::max(3.0,obs.zoneRadius-shotTicks*17.0/350.0);
+        if ((remainingShots==1 || (rangedContact>=0 && lateralRuns>=7 && remainingShots<=4)) &&
+            obs.reload<=0.4 &&
+            distance<5.1 && centerDistance+0.60<radiusAtFinish) {
+            Vec open;
+            if (stationaryFrames>=3 && cornerShot(obs,action)) return action;
+            if (edgeAim(smithPos.pos,enemyPos,open)) {
+                const double flightFrames=std::clamp((distance-MUZZLE)/1.2,0.7,3.0);
+                const Vec expected(enemyPos.x()+motion.x()*flightFrames,enemyPos.y()+motion.y()*flightFrames);
+                if (open==enemyPos && free(expected,smithPos.pos)) open=expected;
+                const double turn=turnToward(smithPos.angle,bearing(open-smithPos.pos));
+                const Vec ray=unit(smithPos.angle-turn*TURN_STEP);
+                const Vec start(smithPos.pos.x()+MUZZLE*ray.x(),smithPos.pos.y()+MUZZLE*ray.y());
+                const bool hit=onPath(trace({start,ray,unlimited},flight+2),open);
+                const Action track{0,turn,obs.reload<=0.1 && hit};
+                return closeShot(obs,track,motion);
+            }
+        }
+        // Once committed to the zone route, only a shell that crosses it warrants a detour.
+        Pose along = smithPos;
+        for (int k=1; k<=7 && !paths.empty(); ++k) {
+            along = advance(along,action.forward,k==1 ? action.turn : 0.0);
+            if (!checkFeasible(k,along)) {action=evadeIncoming(obs,action,8);break;}
+        }
+        const Pose next = advance(smithPos, action.forward, action.turn);
+        const Vec ray = unit(next.angle);
+        const Vec muzzle = next.pos + Vec(MUZZLE * ray.x(), MUZZLE * ray.y());
+        action.fire = obs.reload <= 0.1 && onPath(trace({muzzle, ray, unlimited}, flight + 1), target);
+        return action;
+    }
+    if (rangedContact>=0) {
+        const bool mobile=lateralRuns>=7;
+        const bool longShotsWork=obs.frame-std::max(rangedContact,lastRangedHit)<55 ||
+                                 stationaryFrames>=4 || slowApproachFrames>=4;
+        const double preferred=mobile && obs.frame-rangedContact>42 ? 4.05 : (longShotsWork ? 9.0 : 5.8);
+        const double ticksNeeded=50.0 + 5.0*(100.0-obs.selfHp) + 1.5*obs.enemyHp + 35.0;
+        if (obs.selfHp<89.95 && obs.frame+ticksNeeded<900) repairingInCover=true;
+        // Once protected, reach the health target before the shrinking zone forces a long drive.
+        const double routeBudget=30.0+5.0*(smithPos.pos-obs.zone).norm();
+        const double futureRadius=std::max(3.0, obs.zoneRadius-routeBudget*17.0/350.0);
+        const bool leaveEarly=obs.selfHp>=90.0 && obs.frame>=400 &&
+            (smithPos.pos-obs.zone).norm()+2.0>=futureRadius;
+        if (leaveEarly || obs.selfHp>=99.9 || obs.frame+1.5*obs.enemyHp+37.0>=900) repairingInCover=false;
+        Vec opening, destination;
+        const bool seeTarget=edgeAim(smithPos.pos,enemyPos,opening);
+        const bool opponentCanRecover = stationaryFrames >= 12 && obs.enemyHp < 95;
+        if (obs.selfHp >= 90 && opponentCanRecover && obs.frame >= 340) repairingInCover = false;
+        if (repairingInCover && (!seeTarget || (obs.enemyHp<=35 && distance>4.6)) &&
+            findRepairCover(obs,destination)) {
+            if ((destination-smithPos.pos).norm()<0.23) return {};
+            Action retreat=approach(destination);
+            if (!paths.empty()) retreat=evadeIncoming(obs,retreat,10);
+            return retreat;
+        }
+        if (mobile && obs.selfHp >= 90.0 && obs.selfHp-obs.enemyHp >= 10.0 &&
+            distance > 3.4 && distance < 9.0 && obs.frame-lastClearLine >= 9 &&
+            obs.frame-std::max(rangedContact,lastDamageFrame) >= 65) {
+            const Vec flank = firingPosition(obs,3.8,true);
+            if ((flank-smithPos.pos).norm() > 0.45) {
+                const Action travel = approach(flank);
+                Pose next = smithPos;
+                for (int k=1; k<=8 && !paths.empty(); ++k) {
+                    next=advance(next,travel.forward,k==1 ? travel.turn : 0.0);
+                    if (!checkFeasible(k,next)) return evadeIncoming(obs,travel,8);
+                }
+                return travel;
+            }
+        }
+        Action corner;
+        if (mobile && cornerShot(obs,corner)) return corner;
+        if (seeTarget) {
+            const double hostileAim=std::abs(std::remainder(bearing(smithPos.pos-enemyPos)-obs.enemyHeading,360.0));
+            const bool imminent=mobile && distance<5.5 && hostileAim<42 &&
+                obs.frame-enemyShotFrame>=9 && obs.frame-enemyShotFrame<=22;
+            if (stationaryFrames>=4 && distance<9.0 && !imminent) return rangedDuel(obs,motion,9.5);
+            if (mobile && distance<9.5) {
+                plannedSkirmish=true;
+                return skirmish(obs,motion);
+            }
+            const Action pursuit=rangedDuel(obs,motion,preferred);
+            return pursuit;
+        }
+        const Action travel=approach(firingPosition(obs,preferred));
+        Pose next=smithPos;
+        for (int k=1; k<=10 && !paths.empty(); ++k) {
+            next=advance(next,travel.forward,k==1 ? travel.turn : 0.0);
+            if (!checkFeasible(k,next)) return evadeIncoming(obs,travel,11);
+        }
+        return travel;
+    }
+    if (clear && distance >= 7.0 && stationaryFrames >= 6 && lateralRuns < 7)
+        return rangedDuel(obs, motion, 9.0);
+    if (clear && distance >= 7.0 && !returning && !paths.empty()) {
+        Action dodge = evadeIncoming(obs, action, 10);
+        const Pose next = advance(smithPos, dodge.forward, dodge.turn);
+        const Vec ray = unit(next.angle);
+        const Vec muzzle = next.pos + Vec(MUZZLE * ray.x(), MUZZLE * ray.y());
+        dodge.fire = obs.reload <= 0.1 && onPath(trace({muzzle, ray, unlimited}, flight+1), target);
+        return dodge;
+    }
+    if (clear && !returning && distance < 7.0) return fightClose(obs, motion, action);
+    const bool leading = obs.selfHp > obs.enemyHp + 3;
+    const bool injured = obs.selfHp < 89 && obs.frame < 760 && distance > 3.7;
+    if (!returning && (leading || injured)) {
+        Vec direct;
+        const bool exposed = edgeAim(enemyPos, smithPos.pos, direct);
+        if (!exposed && paths.empty() && zoneMargin > 1.1) {
+            if (clear) return aimAndFire({0, turnToward(smithPos.angle, bearing(target - smithPos.pos)), false});
+            return {};
+        }
+        const Vec cover = findShelter(obs);
+        if ((cover - smithPos.pos).norm() > 0.5) {
+            Action retreat = approach(cover);
+            if (!paths.empty()) retreat = evadeIncoming(obs, retreat, 8);
+            return aimAndFire(retreat);
+        }
+    }
+
+    if (distance >= 7.0 && !paths.empty()) return aimAndFire(evadeIncoming(obs, action, 9));
+    if (distance < 4.9 && !paths.empty()) return aimAndFire(evadeIncoming(obs, action));
+    threat = nullptr;
+    size_t first = DODGE_FRAMES * SUBSTEPS;
+    const double nextHeading = smithPos.angle - action.turn * TURN_STEP;
+    Vec step = unit(nextHeading);
+    Vec planned = smithPos.pos + Vec(step.x() * action.forward * TANK_STEP, step.y() * action.forward * TANK_STEP);
+    for (const Path& path : paths) {
+        for (size_t i = 0; i < std::min(first, path.samples.size()); ++i) {
+            if (squared(path.samples[i] - smithPos.pos) <= HIT_RADIUS * HIT_RADIUS ||
+                (i < SUBSTEPS && squared(path.samples[i] - planned) <= HIT_RADIUS * HIT_RADIUS)) {
+                threat = &path;
+                first = i;
+                break;
+            }
+        }
+    }
+    if (threat) {
+        auto commands = tryRotatingAndMoving(0);
+        if (commands.empty()) commands = tryRotatingWithMoving(0);
+        for (const Command& command : commands) {
+            if (!command.frames) continue;
+            int m = command.motion;
+            double forward = double(bool(m & MOVING_FORWARD)) - double(bool(m & MOVING_BACKWARD));
+            double turn = double(bool(m & ROTATING_CW)) - double(bool(m & ROTATING_CCW));
+            Action escape{forward, turn, false};
+            if (clear && obs.reload <= 0.1) {
+                Vec pos = forward ? advance(smithPos, m).pos : smithPos.pos;
+                double desired = turnToward(smithPos.angle, bearing(target - pos));
+                if (std::abs(desired - turn) <= 0.6) {
+                    const double angle = smithPos.angle - desired * TURN_STEP;
+                    Vec dir = unit(angle);
+                    Vec step(dir.x() * TANK_STEP * forward, dir.y() * TANK_STEP * forward);
+                    Vec next = smithPos.pos + step;
+                    if (free(next) && checkFeasible(1, {next, angle})) {
+                        Vec origin = next + Vec(dir.x() * MUZZLE, dir.y() * MUZZLE);
+                        if (onPath(trace({origin, dir, unlimited}, flight), target)) {
+                            escape.turn = desired;
+                            escape.fire = true;
+                        }
+                    }
+                }
+            }
+            return aimAndFire(escape);
+        }
+    }
+    return aimAndFire(action);
+}
+}
