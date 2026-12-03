@@ -207,19 +207,16 @@ def forward_numpy(observation: np.ndarray, weights: dict[str, np.ndarray]):
     return probabilities, value
 
 
-def load_weights(path: str | Path, allow_legacy: bool = False) -> dict[str, np.ndarray] | None:
+def load_weights(path: str | Path, allow_legacy: bool = False, *, extra_inputs: int = 0) -> dict[str, np.ndarray] | None:
     try:
         with np.load(path) as archive:
             weights = {name: archive[name].astype(np.float32) for name in archive.files}
         expected = init_weights(0)
-        if all(weights[name].shape == expected[name].shape for name in expected):
-            return weights
-        if not allow_legacy:
+        if not all(weights[name].shape == expected[name].shape for name in expected if name != "w1"):
             return None
-        legacy_shapes_match = all(
-            weights[name].shape == expected[name].shape for name in expected if name != "w1"
-        ) and weights["w1"].shape == (LEGACY_OBS_SIZE, expected["w1"].shape[1])
-        if not legacy_shapes_match:
+        if weights["w1"].shape in ((OBS_SIZE, HIDDEN), (OBS_SIZE + extra_inputs, HIDDEN)):
+            return weights
+        if not allow_legacy or weights["w1"].shape != (LEGACY_OBS_SIZE, HIDDEN):
             return None
         weights["w1"] = np.pad(
             weights["w1"],

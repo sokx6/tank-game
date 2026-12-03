@@ -8,7 +8,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from rl_policy import load_weights
+from league_training.policy import load_weights
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent

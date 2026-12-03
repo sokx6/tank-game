@@ -30,10 +30,10 @@ if SDK_ROOT.is_dir():
 from rl_policy import (  # noqa: E402
     ACTIONS,
     FORWARD_VALUES,
+    OBS_SIZE,
     TURN_VALUES,
     forward_numpy,
     init_weights,
-    load_weights,
 )
 from league_training.build_opponents import (  # noqa: E402
     PackagedOpponent,
@@ -41,27 +41,40 @@ from league_training.build_opponents import (  # noqa: E402
     default_archives,
     unpack_python_opponent,
 )
-from league_training.gunnery import ClassicLeagueGunnery, LeagueGunnery  # noqa: E402
+from league_training.gunnery import ClassicLeagueGunnery, DuelGunnery, LeagueGunnery  # noqa: E402
 from league_training.league_bot import HybridLeagueBot, LeagueBot  # noqa: E402
+from league_training.score_imitation import PracticeExamples, action_loss  # noqa: E402
 from league_training.policy import (  # noqa: E402
     ACTION_REPEAT,
+    CLOSE_EXCHANGE,
+    CLOSE_RANGE,
+    DUEL_OBS_SIZE,
+    DuelHistory,
     action_from_id,
     action_label,
     encode_for_side,
+    load_weights,
     track_enemy_motion,
 )
 from seedcup.game.bots import BaselineBot  # noqa: E402
 from seedcup.game.engine import Game, parse_action  # noqa: E402
 from seedcup.game.maps import generate_map  # noqa: E402
+from seedcup.game.rules import HP, RULES_VERSION, TICK_HZ, speed_score  # noqa: E402
 from tactical_bot import TacticalBot  # noqa: E402
 
 
 SCORE_COMPONENTS = ("kill", "damage", "survive", "time")
 OWN_SCORE_FIELDS = ("own_score", *(f"own_{key}" for key in SCORE_COMPONENTS))
+EXCHANGE_TIMINGS = ("first_safe_shot_seconds", "first_shot_seconds")
+EXCHANGE_COUNTS = ("close_hits", "reload_close_hits_taken", "reload_close_frames")
+EXCHANGE_FIELDS = (*EXCHANGE_TIMINGS, *EXCHANGE_COUNTS, "avg_damage_taken")
 REWARD_WEIGHTS = {"kill": 2.0, "damage": 1.25, "survive": 0.5, "time": 1.0}
 GAMMA = 0.995
 GAE_LAMBDA = 0.95
 WIN_REWARD = 5.0
+OVERALL_WIN_TARGET = 0.90
+MINIMUM_WIN_TARGET = 0.50
+SDK_ROOKIE = "sdk:rookie"
 OpponentPolicy = str | PackagedOpponent | tuple[dict[str, np.ndarray], bool]
 
 
@@ -190,11 +203,20 @@ def _match_info(side: int, game_map, grid: list[list[int]]) -> dict:
     }
 
 
+def match_scores(game: Game) -> list[dict]:
+    scores = game.result.scores
+    if game.result.reason == "time" and all(tank.alive for tank in game.tanks):
+        # Tournament rule: split the 50 kill points when both survive the clock.
+        return [s | {"kill": 25.0, "total": round(s["total"] - s["kill"] + 25.0, 2)} for s in scores]
+    return scores
+
+
 def _episode_result(game: Game, learner_side: int, diagnostics: dict[str, float]) -> dict:
     result = game.result
     mine = game.tanks[learner_side]
     other = game.tanks[1 - learner_side]
-    mine_score, other_score = result.scores[learner_side], result.scores[1 - learner_side]
+    scores = match_scores(game)
+    mine_score, other_score = scores[learner_side], scores[1 - learner_side]
     own_first = mine.first_hit_tick >= 0 and (other.first_hit_tick < 0 or mine.first_hit_tick < other.first_hit_tick)
     enemy_first = other.first_hit_tick >= 0 and (mine.first_hit_tick < 0 or other.first_hit_tick < mine.first_hit_tick)
     return {
@@ -230,6 +252,12 @@ def play_episode(
     official_score: bool = False,
     win_bonus_points: float = 0.0,
     gunnery_type: type[ClassicLeagueGunnery] | None = None,
+    win_rate_objective: bool = False,
+    teacher_executable: str | None = None,
+    score_credit: bool = False,
+    trace_opening: bool = False,
+    score_tempo: bool = False,
+    opening_drill: bool = False,
 ) -> tuple[dict[str, np.ndarray] | None, dict]:
     game_map = generate_map(seed)
     grid = game_map.rows()
@@ -237,14 +265,19 @@ def play_episode(
     game = Game(game_map)
     opponent_side = 1 - learner_side
     learner_info = _match_info(learner_side, game_map, grid)
-    gunnery = (gunnery_type or LeagueGunnery)() if hybrid else None
+    duel = DuelHistory() if weights is not None and weights["w1"].shape[0] == DUEL_OBS_SIZE else None
+    gunnery = (gunnery_type or (DuelGunnery if duel else LeagueGunnery))() if hybrid else None
     rule_bot = TacticalBot() if weights is None else None
     if gunnery:
         gunnery.on_match_start(learner_info)
     if rule_bot:
         rule_bot.on_match_start(learner_info)
-    external_opponent = isinstance(opponent_policy, (str, PackagedOpponent))
-    if external_opponent:
+    sdk_rookie = isinstance(opponent_policy, str) and opponent_policy == SDK_ROOKIE
+    external_opponent = isinstance(opponent_policy, (str, PackagedOpponent)) and not sdk_rookie
+    if sdk_rookie:
+        opponent = BaselineBot()
+        opponent.on_match_start(_match_info(opponent_side, game_map, grid))
+    elif external_opponent:
         opponent = OpponentProcess(opponent_policy)
         opponent.start(opponent_side, game_map, grid)
     else:
@@ -259,6 +292,9 @@ def play_episode(
     distance_sum = 0.0
     distance_samples = 0
     trajectory = {"observations": [], "actions": [], "values": [], "rewards": [], "dones": [], "durations": []}
+    teacher = OpponentProcess(teacher_executable) if collect and teacher_executable else None
+    teacher_actions = []
+    incoming_onsets = []
     previous_score = game.score(learner_side)
     previous_opponent_score = game.score(opponent_side)
     # Counting from zero makes the undiscounted deltas sum to the SDK's final total, including starting HP.
@@ -266,16 +302,28 @@ def play_episode(
     gamma = 1.0 if official_score else GAMMA
     own_tank, opponent_tank = game.tanks[learner_side], game.tanks[opponent_side]
     previous_damage = 0.0
+    previous_damage_taken = 0.0
+    previous_opponent_total = 0.0
+    first_exchange_decided = False
+    previous_potential = 0.0
     reward_keys = ("kill", "survive", "time") if hybrid else SCORE_COMPONENTS
+    first_shot = first_safe_shot = None
+    close_hits = reload_close_hits_taken = reload_close_frames = 0
 
     try:
+        if teacher is not None:
+            teacher.start(learner_side, game_map, grid)
         while not game.over:
             observation = game.observe(learner_side)
             tracked, enemy_track = track_enemy_motion(observation, enemy_track)
+            if teacher is not None:
+                suggestion = teacher.decide(observation)
+                if game.tick % ACTION_REPEAT == 0:
+                    teacher_actions.append(action_label(suggestion, learner_side))
             if game.tick % ACTION_REPEAT == 0:
-                features = encode_for_side(tracked, grid, learner_side, oriented_grid)
-                if features[-2] > 0.5:
-                    aim_error_sum += math.degrees(abs(math.atan2(float(features[-6]), float(features[-5]))))
+                features = encode_for_side(tracked, grid, learner_side, oriented_grid, duel)
+                if features[OBS_SIZE - 2] > 0.5:
+                    aim_error_sum += math.degrees(abs(math.atan2(float(features[OBS_SIZE - 6]), float(features[OBS_SIZE - 5]))))
                     aim_error_samples += 1
                 distance_sum += math.hypot(
                     observation["enemy"]["x"] - observation["self"]["x"],
@@ -301,14 +349,74 @@ def play_episode(
 
             actions = [None, None]
             actions[learner_side] = gunnery.resolve(observation, learner_action) if gunnery else learner_action
+            if ((trace_opening or not collect) and first_safe_shot is None and gunnery
+                    and gunnery.opening_shot_available(observation)):
+                first_safe_shot = game.tick / TICK_HZ
             actions[opponent_side] = opponent.decide(game.observe(opponent_side))
+            if not collect or score_tempo:
+                nearby = math.hypot(own_tank.x - opponent_tank.x, own_tank.y - opponent_tank.y) <= CLOSE_RANGE
+                reloading = own_tank.reload > 1
+                before_us, before_them = own_tank.hits, opponent_tank.hits
             game.step(actions)
+            if first_shot is None and own_tank.fired:
+                first_shot = (game.tick - 1) / TICK_HZ
+            if not collect or score_tempo:
+                if nearby:
+                    close_hits += own_tank.hits - before_us
+                    if reloading:
+                        reload_close_frames += 1
+                        reload_close_hits_taken += opponent_tank.hits - before_them
+            if not collect:
+                continue
 
-            scores = game.result.scores if game.over else None
+            scores = match_scores(game) if game.over else None
             current_score = scores[learner_side] if scores else game.score(learner_side)
             if official_score:
                 reward = (current_score["total"] - previous_own_total) / 100.0
                 previous_own_total = current_score["total"]
+                if score_tempo:
+                    dealt = own_tank.dmg_dealt - previous_damage
+                    taken = opponent_tank.dmg_dealt - previous_damage_taken
+                    previous_damage = own_tank.dmg_dealt
+                    previous_damage_taken = opponent_tank.dmg_dealt
+                    # Keep giving credit after the official damage cap. Actual damage
+                    # received remains costly even if it is later repaired.
+                    reward += (0.40 * dealt - 0.45 * taken) / 100.0
+                    if taken and nearby and reloading:
+                        reward -= 0.20 * taken / 100.0
+                    if opening_drill and own_tank.first_hit_tick == game.tick - 1:
+                        reward += 0.005 * max(0.0, 25.0 - own_tank.first_hit_tick / TICK_HZ)
+                    # Attribute part of the available speed score to the actions
+                    # that remove enemy HP. With gamma=1 the terminal subtraction
+                    # leaves the total episode reward for speed exactly unchanged.
+                    potential = 0.0 if game.over else (
+                        speed_score(game.tick) * (1.0 - opponent_tank.hp / HP) / 100.0
+                    )
+                    reward += potential - previous_potential
+                    previous_potential = potential
+                    if teacher is not None and taken and (opening_drill or (nearby and reloading)):
+                        incoming_onsets.append(len(teacher_actions) - 1)
+                elif score_credit:
+                    # Give earlier credit for finishing the second half of the HP bar
+                    # and for acting quickly. Zero terminal potential preserves the
+                    # undiscounted four-component return for wins, draws and losses.
+                    potential = 0.0 if game.over else (
+                        max(0.0, 50.0 - opponent_tank.hp) - game.tick / TICK_HZ
+                    ) / 100.0
+                    reward += potential - previous_potential
+                    previous_potential = potential
+                if win_rate_objective:
+                    opponent_total = (scores[opponent_side] if scores else game.score(opponent_side))["total"]
+                    reward -= (opponent_total - previous_opponent_total) / 100.0
+                    previous_opponent_total = opponent_total
+                    # The official damage score is capped. Keep credit for each actual
+                    # hit, including the hits needed to finish a damaged opponent.
+                    damage = own_tank.dmg_dealt - opponent_tank.dmg_dealt
+                    reward += 0.5 * (damage - previous_damage) / 100.0
+                    previous_damage = damage
+                    if not first_exchange_decided and (own_tank.hits or opponent_tank.hits):
+                        reward += 0.20 * (bool(own_tank.hits) - bool(opponent_tank.hits))
+                        first_exchange_decided = True
             else:
                 current_opponent_score = scores[opponent_side] if scores else game.score(opponent_side)
                 reward = sum(
@@ -336,7 +444,7 @@ def play_episode(
 
             pending["reward"] += (gamma ** pending["duration"]) * reward
             pending["duration"] += 1
-            if collect and (pending["duration"] >= ACTION_REPEAT or game.over):
+            if pending["duration"] >= ACTION_REPEAT or game.over:
                 trajectory["observations"].append(pending["observation"])
                 trajectory["actions"].append(pending["action"])
                 trajectory["values"].append(pending["value"])
@@ -345,6 +453,8 @@ def play_episode(
                 trajectory["durations"].append(pending["duration"])
                 pending = None
     finally:
+        if teacher is not None:
+            teacher.close()
         if external_opponent:
             opponent.close()
 
@@ -353,6 +463,12 @@ def play_episode(
         "aim_samples": aim_error_samples,
         "distance": distance_sum / max(distance_samples, 1),
         "distance_samples": distance_samples,
+        "first_shot_seconds": first_shot,
+        "first_safe_shot_seconds": first_safe_shot,
+        "close_hits": close_hits,
+        "damage_received": opponent_tank.dmg_dealt,
+        "reload_close_hits_taken": reload_close_hits_taken,
+        "reload_close_frames": reload_close_frames,
     }
     if not collect:
         return None, _episode_result(game, learner_side, diagnostics)
@@ -364,11 +480,26 @@ def play_episode(
         "dones": np.asarray(trajectory["dones"], dtype=np.bool_),
         "durations": np.asarray(trajectory["durations"], dtype=np.int16),
     }
+    if teacher is not None:
+        labels = np.asarray(teacher_actions, dtype=np.int64)
+        if score_tempo:
+            keep = np.zeros(len(labels), dtype=bool)
+            if opening_drill:
+                through_hit = own_tank.first_hit_tick + 1 if own_tank.first_hit_tick >= 0 else game.tick
+                opening_frames = min(through_hit, 25 * TICK_HZ)
+                keep[:math.ceil(opening_frames / ACTION_REPEAT)] = True
+            # Include the approach to the incoming shot. Some hits land in
+            # the frame when an enemy fires, too late for visible-shell dodging.
+            for index in incoming_onsets:
+                keep[max(0, index - math.ceil(6 / ACTION_REPEAT)):index + 1] = True
+            labels[~keep] = -1
+        arrays["teacher_actions"] = labels
     return arrays, _episode_result(game, learner_side, diagnostics)
 
 
 def train_episode_worker(task: tuple) -> tuple[dict[str, np.ndarray], dict]:
-    weights, opponent, seed, learner_side, action_seed, hybrid, official_score, win_bonus_points = task
+    (weights, opponent, seed, learner_side, action_seed, hybrid, official_score, win_bonus_points,
+     win_rate_objective, teacher, score_credit, trace_opening, score_tempo, opening_drill) = task
     trajectory, result = play_episode(
         weights,
         opponent,
@@ -380,11 +511,18 @@ def train_episode_worker(task: tuple) -> tuple[dict[str, np.ndarray], dict]:
         hybrid=hybrid,
         official_score=official_score,
         win_bonus_points=win_bonus_points,
+        win_rate_objective=win_rate_objective,
+        teacher_executable=teacher,
+        score_credit=score_credit,
+        trace_opening=trace_opening,
+        score_tempo=score_tempo,
+        opening_drill=opening_drill,
     )
     return trajectory, result
 
 
-def collect_demonstration(executable: str, seed: int, expert_side: int) -> tuple[list[np.ndarray], list[int]]:
+def collect_demonstration(executable: str, seed: int, expert_side: int, duel_control=False,
+                          *, opening_time_target=None) -> tuple[list[np.ndarray], list[int]]:
     game_map = generate_map(seed)
     grid = game_map.rows()
     oriented_grid = grid if expert_side == 0 else [row[::-1] for row in grid]
@@ -397,6 +535,7 @@ def collect_demonstration(executable: str, seed: int, expert_side: int) -> tuple
     features_out: list[np.ndarray] = []
     labels_out: list[int] = []
     enemy_track = None
+    duel = DuelHistory() if duel_control else None
 
     try:
         while not game.over:
@@ -406,8 +545,8 @@ def collect_demonstration(executable: str, seed: int, expert_side: int) -> tuple
             expert_action, expert_invalid = parse_action(raw_expert_action)
             if expert_invalid:
                 raise ValueError(f"expert returned an invalid action: {raw_expert_action!r}")
-            if game.tick % ACTION_REPEAT == 0:
-                features_out.append(encode_for_side(tracked, grid, expert_side, oriented_grid))
+            if game.tick % ACTION_REPEAT == 0 and (opening_time_target is None or game.tanks[expert_side].hits == 0):
+                features_out.append(encode_for_side(tracked, grid, expert_side, oriented_grid, duel))
                 labels_out.append(action_label(expert_action, expert_side))
 
             baseline_obs = game.observe(baseline_side)
@@ -421,6 +560,10 @@ def collect_demonstration(executable: str, seed: int, expert_side: int) -> tuple
     finally:
         expert.close()
 
+    if opening_time_target is not None:
+        score = match_scores(game)[expert_side]
+        if score["kill"] < 50 or score["survive"] < 100 or score["time"] < opening_time_target:
+            return [], []
     return features_out, labels_out
 
 
@@ -449,6 +592,17 @@ def fit_imitation(
     return float(np.mean(losses))
 
 
+def action_log_probability(joint_log, actions, fire_inactive):
+    chosen = joint_log.gather(1, actions[:, None]).squeeze(1)
+    if fire_inactive is None:
+        return chosen
+    # Forward and turn still affect the game during a reload. Both requests
+    # for the unused fire bit execute the same move, so use their summed probability.
+    rows = torch.arange(len(actions), device=actions.device)
+    moves = joint_log.reshape(len(actions), -1, 2)[rows, actions // 2].logsumexp(1)
+    return torch.where(fire_inactive, moves, chosen)
+
+
 def ppo_update(
     model: PPOModel,
     optimizer: torch.optim.Optimizer,
@@ -460,6 +614,9 @@ def ppo_update(
     gae_lambda: float = GAE_LAMBDA,
     reference_model: PPOModel | None = None,
     reference_kl_coef: float = 0.0,
+    practice: PracticeExamples | None = None,
+    teacher_weight: float = 0.0,
+    hybrid: bool = False,
 ) -> float:
     all_observations = []
     all_actions = []
@@ -492,31 +649,52 @@ def ppo_update(
     advantages = torch.as_tensor(np.concatenate(all_advantages), dtype=torch.float32, device=device)
     returns = torch.as_tensor(np.concatenate(all_returns), dtype=torch.float32, device=device)
     advantages = (advantages - advantages.mean()) / advantages.std(unbiased=False).clamp_min(1e-8)
+    # At <= 0.3 s the controller can already use fire intent to pre-align.
+    fire_inactive = observations[:, 5] > (0.30001 / 1.5) if hybrid else None
+    if practice is not None:
+        teacher_actions = torch.as_tensor(np.concatenate([
+            ep["teacher_actions"] if "teacher_actions" in ep else np.full(len(ep["actions"]), -1, dtype=np.int64)
+            for ep in episodes
+        ]), dtype=torch.long, device=device)
 
     with torch.no_grad():
         old_logs, _ = model(observations)
-        old_log_probs = old_logs.gather(1, actions[:, None]).squeeze(1)
+        old_log_probs = action_log_probability(old_logs, actions, fire_inactive)
 
     losses = []
     for _ in range(epochs):
         for indices in torch.randperm(len(actions), device=device).split(batch_size):
             joint_log, values = model(observations[indices])
-            distribution = torch.distributions.Categorical(logits=joint_log)
-            log_probs = distribution.log_prob(actions[indices])
+            inactive = fire_inactive[indices] if fire_inactive is not None else None
+            log_probs = action_log_probability(joint_log, actions[indices], inactive)
             ratio = (log_probs - old_log_probs[indices]).exp()
             clipped = ratio.clamp(0.8, 1.2) * advantages[indices]
             policy_loss = -torch.minimum(ratio * advantages[indices], clipped).mean()
             value_loss = 0.5 * (values - returns[indices]).square().mean()
-            entropy = distribution.entropy().mean()
-            loss = policy_loss + 0.5 * value_loss - 0.015 * entropy
+            entropy = -(joint_log.exp() * joint_log).sum(1)
+            if inactive is not None:
+                fire_log = joint_log.reshape(len(indices), -1, 2).logsumexp(1)
+                entropy = entropy + inactive * (fire_log.exp() * fire_log).sum(1)
+            loss = policy_loss + 0.5 * value_loss - 0.015 * entropy.mean()
+            if practice is not None:
+                labelled = teacher_actions[indices] >= 0
+                if labelled.any():
+                    loss = loss + teacher_weight * action_loss(
+                        joint_log[labelled], observations[indices][labelled], teacher_actions[indices][labelled]
+                    )
+                examples, labels, masks = practice.sample(64, include_drive_masks=True)
+                example_logs, _ = model(examples)
+                loss = loss + teacher_weight * action_loss(example_logs, examples, labels, masks)
+                loss = loss + teacher_weight * practice.focused_loss(model)
             if reference_model is not None and reference_kl_coef > 0:
                 with torch.no_grad():
                     reference_logs, _ = reference_model(observations[indices])
                     reference_probabilities = reference_logs.exp()
-                reference_kl = (
-                    reference_probabilities * (reference_logs - joint_log)
-                ).sum(dim=1).mean()
-                loss = loss + reference_kl_coef * reference_kl
+                reference_kl = (reference_probabilities * (reference_logs - joint_log)).sum(dim=1)
+                if practice is not None and practice.duel:
+                    # Anchor the approach to contact more strongly than the close-range action.
+                    reference_kl = reference_kl * (4 - 3 * observations[indices, CLOSE_EXCHANGE])
+                loss = loss + reference_kl_coef * reference_kl.mean()
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), 0.5)
@@ -596,8 +774,11 @@ def save_training_state(
     score_reference: dict | None = None,
     weak_opponent_names: list[str] | None = None,
     win_bonus_points: float = 0.0,
+    win_rate_objective: bool = False,
     reference_model: PPOModel | None = None,
     reference_kl_coef: float = 0.0,
+    score_teacher: dict | None = None,
+    score_opponent_weights: dict[str, float] | None = None,
 ) -> None:
     weights = model_weights(model)
     save_weights_atomic(run_dir / "latest.npz", weights)
@@ -618,6 +799,9 @@ def save_training_state(
         "score_reference": score_reference,
         "weak_opponent_names": weak_opponent_names,
         "win_bonus_points": win_bonus_points,
+        "win_rate_objective": win_rate_objective,
+        "score_teacher": score_teacher,
+        "score_opponent_weights": score_opponent_weights,
         "reference_model": ({name: value.detach().cpu() for name, value in reference_model.state_dict().items()}
                             if reference_model is not None else None),
         "reference_kl_coef": reference_kl_coef,
@@ -660,6 +844,15 @@ def _evaluation_results(weights, opponents, first_seed, maps_per_side, seed_mult
         yield from batch
 
 
+def exchange_summary(games):
+    summary = {key: sum(game[key] for game in games) for key in EXCHANGE_COUNTS}
+    summary["avg_damage_taken"] = float(np.mean([game["damage_received"] for game in games]))
+    for key in EXCHANGE_TIMINGS:
+        seconds = [game[key] for game in games if game[key] is not None]
+        summary[key] = float(np.mean(seconds)) if seconds else None
+    return summary
+
+
 def screen_evaluation(
     weights: dict[str, np.ndarray] | None,
     opponents: list[dict],
@@ -692,8 +885,10 @@ def screen_evaluation(
         first_hit_sum = first_hit_games = opp_first_hit_sum = opp_first_hit_games = 0
         own_first = enemy_first = win_after_enemy_first = 0
         total_games = 0
+        exchanges = []
         for _ in range(2 * games_per_side):
             result = next(results)
+            exchanges.append(result)
             wins += result["win"]
             draws += result["draw"]
             margins.append(result["score_diff"])
@@ -744,6 +939,7 @@ def screen_evaluation(
             "own_first": own_first,
             "enemy_first": enemy_first,
             "win_after_enemy_first": win_after_enemy_first,
+            **exchange_summary(exchanges),
             "score_margin": float(np.mean(margins)) if margins else 0.0,
             **{name: total / total_games for name, total in own_totals.items()},
             **{f"{key}_margin": component_totals[key] / max(total_games, 1) for key in SCORE_COMPONENTS},
@@ -755,7 +951,7 @@ def screen_evaluation(
              "hits", "hit_rate", "opp_shots", "opp_hits", "opp_hit_rate", "aim_error_deg", "aim_samples",
              "avg_distance", "first_hit_games", "first_hit_seconds", "opp_first_hit_games",
              "opp_first_hit_seconds", "score_margin", "kill_margin", "damage_margin", "survive_margin",
-             "time_margin", "passed_90", *OWN_SCORE_FIELDS],
+             "time_margin", "passed_90", *OWN_SCORE_FIELDS, *EXCHANGE_FIELDS],
             row,
         )
         if (opponent_index + 1) % 10 == 0 or opponent_index + 1 == len(opponents):
@@ -770,25 +966,75 @@ def evaluation_key(rows: list[dict], hybrid: bool = False) -> tuple[float, ...]:
     return min(rates), float(np.mean(rates))
 
 
+def win_rate_summary(rows: list[dict]) -> dict:
+    games = sum(row["games"] for row in rows)
+    wins = sum(row["wins"] for row in rows)
+    average = wins / games
+    minimum = min(row["win_rate"] for row in rows)
+    return {
+        "games": games,
+        "wins": wins,
+        "draws": sum(row["draws"] for row in rows),
+        "average_win_rate": average,
+        "minimum_win_rate": minimum,
+        "below_50": sum(row["win_rate"] < MINIMUM_WIN_TARGET for row in rows),
+        "passed_90": sum(row["win_rate"] >= OVERALL_WIN_TARGET for row in rows),
+        "targets_met": average >= OVERALL_WIN_TARGET and minimum >= MINIMUM_WIN_TARGET,
+    }
+
+
+def win_rate_key(metrics: dict, own_score: float) -> tuple[float, ...]:
+    average, minimum = metrics["average_win_rate"], metrics["minimum_win_rate"]
+    shortfall = max(0.0, OVERALL_WIN_TARGET - average) + 0.5 * max(0.0, MINIMUM_WIN_TARGET - minimum)
+    return -shortfall, metrics["passed_90"], average, minimum, own_score
+
+
+def score_regression(rows, baseline_rows):
+    """Largest paired-map drop across opponents, measured in fractions of a component's maximum."""
+    maxima = {"win_rate": 1.0, "own_kill": 50, "own_damage": 50, "own_survive": 100, "own_time": 90}
+    baseline = {row["opponent"]: row for row in baseline_rows}
+    if {row["opponent"] for row in rows} != baseline.keys():
+        raise ValueError("score comparison requires matching opponents")
+    worst = 0.0
+    for row in rows:
+        ref = baseline[row["opponent"]]
+        if ref["games"] != row["games"]:
+            raise ValueError("score comparison requires equal games on the paired maps")
+        tolerance = max(0.05, 1 / row["games"])
+        for field, full in maxima.items():
+            worst = max(worst, (ref[field] - row[field]) / full - tolerance)
+    return round(worst, 8)
+
+
 def record_screen(
     rows: list[dict], run_dir: Path, episode: int, opponent_rates: dict[str, float] | None,
     hybrid: bool, official_score: bool, reference_score: float | None = None,
     weak_opponent_names: list[str] | None = None,
+    win_rate_objective: bool = False,
+    baseline_rows: list[dict] | None = None,
 ) -> tuple[float, ...]:
     win_key = evaluation_key(rows, hybrid)
     own_means = {name: float(np.mean([row[name] for row in rows])) for name in OWN_SCORE_FIELDS}
-    passed = sum(row["win_rate"] >= 0.9 for row in rows)
+    metrics = win_rate_summary(rows)
     zero = sum(row["wins"] == 0 for row in rows)
     if opponent_rates is not None:
         for row in rows:
-            opponent_rates[row["opponent"]] = (row["wins"] + 2.0) / (row["games"] + 4.0)
+            name = row["opponent"]
+            if win_rate_objective:
+                rate = row["win_rate"]
+                opponent_rates[name] = (opponent_rates.get(name, rate) + rate) / 2.0
+            else:
+                opponent_rates[name] = (row["wins"] + 2.0) / (row["games"] + 4.0)
     phase = rows[0]["phase"]
-    games = sum(row["games"] for row in rows)
     tail = f", bottom_20%={win_key[1]:.1%}" if hybrid else ""
     comparison = {}
+    if baseline_rows is not None:
+        regression = score_regression(rows, baseline_rows)
+        comparison["component_regression"] = regression
+        tail += f", worst_drop_beyond_tolerance={regression:.1%}"
     if reference_score is not None:
         delta = own_means["own_score"] - reference_score
-        comparison = {"reference_score": reference_score, "vs_reference": delta}
+        comparison.update(reference_score=reference_score, vs_reference=delta)
         tail += f", reference={reference_score:.2f}, vs_reference={delta:+.2f}"
     if weak_opponent_names:
         weak_rows = [row for row in rows if row["opponent"] in weak_opponent_names]
@@ -802,17 +1048,31 @@ def record_screen(
         comparison.update(weak_games=weak_games, weak_wins=weak_wins, weak_first=weak_own_first,
                           weak_enemy_first=weak_enemy_first, weak_recovered=weak_recovered)
     print(
-        f"{phase.capitalize()} at {episode:,} ({games:,} games): own_score={own_means['own_score']:.2f}/game, "
-        f"min_win={win_key[0]:.1%}, avg_win={win_key[-1]:.1%}{tail}, "
-        f"zero_wins={zero}, versions_at_90={passed}/{len(rows)}.", flush=True,
+        f"{phase.capitalize()} at {episode:,} ({metrics['games']:,} games): own_score={own_means['own_score']:.2f}/game, "
+        f"min_win={metrics['minimum_win_rate']:.1%}, avg_win={metrics['average_win_rate']:.1%}{tail}, "
+        f"below_50={metrics['below_50']}, versions_at_90={metrics['passed_90']}/{len(rows)}.", flush=True,
     )
     append_jsonl(run_dir / "progress.jsonl", {
-        "type": "screen_evaluation", "episodes": episode, **own_means, **comparison,
-        "phase": phase, "maps_per_side": rows[0]["games"] // 2, "games": games,
-        "minimum_win_rate": win_key[0], "average_win_rate": win_key[-1],
-        "zero_win_opponents": zero, "passed_90": passed, "opponents": len(rows),
+        "type": "screen_evaluation", "episodes": episode, **own_means, **comparison, **metrics,
+        "phase": phase, "maps_per_side": rows[0]["games"] // 2,
+        "zero_win_opponents": zero, "opponents": len(rows),
     })
+    if win_rate_objective:
+        return win_rate_key(metrics, own_means["own_score"])
+    if baseline_rows is not None:
+        return -regression, own_means["own_score"]
     return (own_means["own_score"],) if official_score else win_key
+
+
+def win_rate_pools(opponents: list[dict], rates: dict[str, float]) -> tuple[list[str], list[str]]:
+    below_minimum, below_target = [], []
+    for opponent in opponents:
+        rate = rates.get(opponent["name"], MINIMUM_WIN_TARGET)
+        if rate < MINIMUM_WIN_TARGET:
+            below_minimum.append(opponent["executable"])
+        elif rate < OVERALL_WIN_TARGET:
+            below_target.append(opponent["executable"])
+    return list(dict.fromkeys(below_minimum)), list(dict.fromkeys(below_target))
 
 
 def sample_opponent_index(opponents: list[dict], rates: dict[str, float], rng: np.random.Generator) -> int:
@@ -824,6 +1084,21 @@ def sample_opponent_index(opponents: list[dict], rates: dict[str, float], rng: n
     difficulty_probabilities /= difficulty_probabilities.sum()
     probabilities = 0.5 / len(opponents) + 0.5 * difficulty_probabilities
     return int(rng.choice(len(opponents), p=probabilities))
+
+
+def score_sampling_weights(rows, opening_names):
+    weights = {}
+    for opening, share, fields in (
+        (True, 0.40, (("own_time", 90), ("own_survive", 100))),
+        (False, 0.60, (("own_kill", 50), ("own_survive", 100))),
+    ):
+        gaps = {
+            row["opponent"]: 0.25 + sum(1 - row[field] / cap for field, cap in fields) / len(fields)
+            for row in rows if (row["opponent"] in opening_names) == opening
+        }
+        total = sum(gaps.values())
+        weights.update({name: share * value / total for name, value in gaps.items()})
+    return weights
 
 
 def run_final_evaluation(
@@ -859,9 +1134,11 @@ def run_final_evaluation(
         aim_error_sum = aim_samples = distance_sum = distance_samples = 0.0
         first_hit_sum = first_hit_games = opp_first_hit_sum = opp_first_hit_games = 0
         own_first = enemy_first = win_after_enemy_first = 0
+        exchanges = []
         for map_index in range(maps_per_side):
             for _ in range(2):
                 result = next(results)
+                exchanges.append(result)
                 wins += result["win"]
                 draws += result["draw"]
                 margins.append(result["score_diff"])
@@ -918,10 +1195,11 @@ def run_final_evaluation(
             "own_first": own_first,
             "enemy_first": enemy_first,
             "win_after_enemy_first": win_after_enemy_first,
+            **exchange_summary(exchanges),
             "score_margin": float(np.mean(margins)) if margins else 0.0,
             **{name: total / games_total for name, total in own_totals.items()},
             **{f"{key}_margin": component_totals[key] / games_total for key in SCORE_COMPONENTS},
-            "passed_90": rate >= 0.90,
+            "passed_90": rate >= OVERALL_WIN_TARGET,
         }
         passed += int(row["passed_90"])
         rows.append(row)
@@ -931,7 +1209,7 @@ def run_final_evaluation(
              "hits", "hit_rate", "opp_shots", "opp_hits", "opp_hit_rate", "aim_error_deg", "aim_samples",
              "avg_distance", "first_hit_games", "first_hit_seconds", "opp_first_hit_games",
              "opp_first_hit_seconds", "score_margin", "kill_margin", "damage_margin", "survive_margin",
-             "time_margin", "passed_90", *OWN_SCORE_FIELDS],
+             "time_margin", "passed_90", *OWN_SCORE_FIELDS, *EXCHANGE_FIELDS],
             row,
         )
         minimum = min(item["win_rate"] for item in rows)
@@ -940,6 +1218,7 @@ def run_final_evaluation(
             f"wins={wins}/{games_total} ({rate:.1%}), draws={draws}, "
             f"score_margin={row['score_margin']:+.1f}, hit={row['hit_rate']:.2%}, "
             f"opp_hit={row['opp_hit_rate']:.2%}, aim_error={row['aim_error_deg']:.1f}deg, "
+            f"first_safe={row['first_safe_shot_seconds']}, first_shot={row['first_shot_seconds']}, "
             f"first_hit={row['first_hit_seconds']:.1f}s, passed={passed}/{opponent_index + 1}, "
             f"minimum={minimum:.1%}",
             flush=True,
@@ -953,7 +1232,7 @@ def run_final_evaluation(
         "passed": passed,
         "required": len(opponents),
         **{name: float(np.mean([row[name] for row in rows])) for name in OWN_SCORE_FIELDS},
-        "minimum_win_rate": min(row["win_rate"] for row in rows) if rows else 0.0,
+        **win_rate_summary(rows),
         "all_passed": bool(rows) and passed == len(rows),
         "results": rows,
     }
@@ -961,9 +1240,10 @@ def run_final_evaluation(
         json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     print(
-        f"Final result: own_score={summary['own_score']:.2f}/game, "
-        f"{passed}/{len(rows)} historical versions reached 90%; "
-        f"minimum win rate {summary['minimum_win_rate']:.1%}.",
+        f"Final result: {summary['wins']:,}/{summary['games']:,} wins ({summary['average_win_rate']:.2%}), "
+        f"minimum {summary['minimum_win_rate']:.1%}, below_50={summary['below_50']}, "
+        f"versions_at_90={passed}/{len(rows)}, own_score={summary['own_score']:.2f}/game, "
+        f"targets_met={summary['targets_met']}.",
         flush=True,
     )
     return summary
@@ -997,6 +1277,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--hybrid", action="store_true", help="use physics-based shooting and learn manoeuvres")
     parser.add_argument("--official-score", action="store_true",
                         help="train on the learner's four official scoring items and select by mean points per game")
+    parser.add_argument("--score-teacher", type=Path, help="C++ teacher ZIP for official-score practice supervision")
+    parser.add_argument("--practice-data", type=Path, help="practice frames labelled by this teacher")
+    parser.add_argument("--practice-focus", choices=("opening", "duel", "both"),
+                        help="add separate replay supervision for fast starts and joint close-range moves")
+    parser.add_argument("--score-opening-opponents", nargs="+", default=[],
+                        help="reserve part of the score-training pool for these weaker practice opponents")
+    parser.add_argument("--score-tempo", action="store_true",
+                        help="train on early hits and damage exchanges, with teacher labels near these events")
+    parser.add_argument("--practice-warmup", type=int, default=0, help="teacher updates on practice maps before PPO")
+    parser.add_argument("--sdk-rookie", action="store_true", help="include the public SDK rookie in the opponent pool")
+    parser.add_argument("--win-rate-objective", action="store_true",
+                        help="train for 90%% overall wins, 50%% per opponent and more opponents at 90%%")
     parser.add_argument("--win-bonus-points", type=float, default=0.0,
                         help="add/subtract this many official-score points at match end for a win/loss; requires --official-score")
     parser.add_argument("--reference-run", type=Path, help="report fixed-map score gains over this official-score run's best checkpoint")
@@ -1014,6 +1306,22 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--evaluate-only", action="store_true")
     parser.add_argument("--evaluation-weights", type=Path, help="weights for --evaluate-only; defaults to run-dir/best.npz then latest.npz")
     args = parser.parse_args()
+    if args.win_rate_objective:
+        args.official_score = True
+    if bool(args.score_teacher) != bool(args.practice_data):
+        parser.error("--score-teacher and --practice-data must be supplied together")
+    if (args.practice_focus or args.score_opening_opponents) and not args.score_teacher:
+        parser.error("practice-focus and score-opening-opponents require score-teacher")
+    if args.score_opening_opponents and not args.eval_every:
+        parser.error("score-opening-opponents requires a positive evaluation interval")
+    if args.score_tempo and not (args.score_teacher and args.score_opening_opponents and args.hybrid):
+        parser.error("score-tempo requires hybrid score training and named opening opponents")
+    if args.practice_warmup < 0 or (args.practice_warmup and not args.practice_data):
+        parser.error("--practice-warmup requires practice data and a non-negative update count")
+    if args.score_teacher:
+        if args.win_rate_objective or args.win_bonus_points:
+            parser.error("--score-teacher uses only the learner's four official score components as the match return")
+        args.official_score = args.sdk_rookie = True
     if args.episodes < 0 or args.batch_games <= 0 or args.workers <= 0 or args.imitation_games < 0:
         parser.error("episode and imitation counts must be non-negative, batch-games and workers must be positive")
     if args.resume and args.initial_weights is not None:
@@ -1056,13 +1364,17 @@ def main() -> None:
     np.random.seed(args.seed)
     print(
         f"Training device={device}, PyTorch={torch.__version__}, "
-        f"CUDA available={torch.cuda.is_available()}, workers={args.workers}, CPU update threads={cpu_threads}.",
+        f"CUDA available={torch.cuda.is_available()}, workers={args.workers}, CPU update threads={cpu_threads}, "
+        f"rules={RULES_VERSION}.",
         flush=True,
     )
-    if args.official_score:
+    if args.win_rate_objective:
+        print("Win-rate objective: 90% overall, 50% per opponent, then most opponents at 90%. "
+              "Reward uses the official score margin, uncapped damage margin, and first-hit advantage. "
+              f"Terminal win bonus={args.win_bonus_points:g} points.", flush=True)
+    elif args.official_score:
         print("Official-score reward: own kill + damage + survive + time, "
-              f"100 points per reward unit, terminal win bonus={args.win_bonus_points:g} points, gamma=1. "
-              "Best checkpoint uses mean local points/game.", flush=True)
+              f"100 points per reward unit, terminal win bonus={args.win_bonus_points:g} points, gamma=1.", flush=True)
 
     archives = [path if path.is_absolute() else (Path.cwd() / path) for path in args.opponents] if args.opponents else default_archives()
     archives = sorted({path.resolve() for path in archives})
@@ -1070,7 +1382,12 @@ def main() -> None:
         raise SystemExit("no opponent ZIPs found; pass one or more with --opponents")
     build_dir = args.build_dir if args.build_dir.is_absolute() else ROOT / args.build_dir
     opponents = compile_opponents(archives, args.compiler, build_dir.resolve(), args.workers)
+    if args.sdk_rookie:
+        opponents.append({"name": "sdk-rookie", "executable": SDK_ROOKIE})
     opponent_names = [opponent["name"] for opponent in opponents]
+    opening_names = set(args.score_opening_opponents)
+    if opening_names and not opening_names < set(opponent_names):
+        raise SystemExit("score-opening-opponents must name a proper subset of the training opponents")
     run_dir = args.run_dir if args.run_dir.is_absolute() else ROOT / args.run_dir
     run_dir = run_dir.resolve()
 
@@ -1097,8 +1414,28 @@ def main() -> None:
             run_final_evaluation(weights, opponents, args.final_eval_games, args.seed, evaluation_episode, run_dir, executor, args.hybrid)
         return
 
+    practice = None
+    teacher = None
+    if args.score_teacher:
+        practice = PracticeExamples(args.practice_data, args.score_teacher, device, args.practice_focus)
+        teacher = compile_opponents([args.score_teacher], args.compiler, build_dir.resolve())[0]["executable"]
+        if args.score_tempo:
+            practice.signature["score_tempo"] = True
+            print("Score tempo training: credit uncapped hits and faster first hits, "
+                  "penalize actual damage taken, and label the lead-in to opening and reload hits.", flush=True)
+        if opening_names:
+            practice.signature["opening_opponents"] = sorted(opening_names)
+            mix = "40% opening opponents by speed and health, 60% stronger opponents by kills and health"
+        else:
+            mix = "half uniform and half weighted by opponent difficulty" if practice.duel else "uniform"
+        print(f"Score training pool: {', '.join(opponent_names)}. Sampling: {mix}. "
+              "The teacher labels 1 in 4 rollout games.", flush=True)
+    duel_training = practice is not None and practice.duel
+    if duel_training:
+        print("Selection compares each opponent's win rate and four scores against the released policy on paired maps.",
+              flush=True)
     archive_paths = {path.resolve() for path in args.self_play_checkpoints if path.suffix.lower() == ".zip"}
-    if args.hybrid:
+    if args.hybrid and practice is None:
         for previous_run in run_dir.parent.glob("league_*"):
             archive = previous_run / f"{previous_run.name}.zip"
             if previous_run.resolve() != run_dir and archive.is_file():
@@ -1130,13 +1467,16 @@ def main() -> None:
             raise SystemExit("resume with the same --hybrid setting as the saved state")
         if state.get("official_score", False) != args.official_score:
             raise SystemExit("resume with the same --official-score setting as the saved state")
+        if state.get("win_rate_objective", False) != args.win_rate_objective:
+            raise SystemExit("resume with the same --win-rate-objective setting as the saved state")
+        if state.get("score_teacher") != (practice.signature if practice is not None else None):
+            raise SystemExit("resume with the same teacher and labelled practice dataset")
         if not math.isclose(float(state.get("win_bonus_points", 0.0)), args.win_bonus_points):
             raise SystemExit("resume with the same --win-bonus-points setting as the saved state")
         if ("reference_kl_coef" in state
                 and not math.isclose(float(state["reference_kl_coef"]), args.reference_kl_coef)):
             raise SystemExit("resume with the same --reference-kl-coef setting as the saved state")
-        model = PPOModel(init_weights(args.seed)).to(device)
-        model.load_state_dict(state["model"])
+        model = PPOModel({name: tensor.numpy() for name, tensor in state["model"].items()}).to(device)
         optimizer = torch.optim.Adam(model.parameters(), lr=3e-4)
         optimizer.load_state_dict(state["optimizer"])
         if "torch_rng_state" in state:
@@ -1158,21 +1498,32 @@ def main() -> None:
             if initial_weights is None:
                 raise SystemExit(f"invalid or incompatible initial policy weights: {initial_path}")
             print(f"Initializing policy from {initial_path.resolve()}.", flush=True)
-        model = PPOModel(initial_weights or init_weights(args.seed)).to(device)
+        initial_weights = initial_weights or init_weights(args.seed)
+        if duel_training:
+            save_weights_atomic(run_dir / "release_baseline.npz", initial_weights)
+            extra = DUEL_OBS_SIZE - initial_weights["w1"].shape[0]
+            initial_weights["w1"] = np.pad(initial_weights["w1"], ((0, extra), (0, 0)))
+        if practice is not None and practice.observations.shape[1] != initial_weights["w1"].shape[0]:
+            raise SystemExit("practice feature width must match the learner")
+        model = PPOModel(initial_weights).to(device)
         optimizer = torch.optim.Adam(model.parameters(), lr=3e-4)
         episodes_done = 0
         opponent_rates = {}
         if args.opponent_prior:
             prior = json.loads(args.opponent_prior.read_text(encoding="utf-8"))
-            opponent_rates = {row["opponent"]: (row["wins"] + 2) / (row["games"] + 4) for row in prior["results"]}
+            opponent_rates = {
+                row["opponent"]: row["wins"] / row["games"] if args.win_rate_objective
+                else (row["wins"] + 2) / (row["games"] + 4)
+                for row in prior["results"]
+            }
         best_key = None
         best_episode = 0
         if args.imitation_games:
-            expert_pool = opponents
+            expert_pool = [bot for bot in opponents if bot["executable"] != SDK_ROOKIE]
             if args.hybrid and opponent_rates:
-                expert_pool = sorted(opponents, key=lambda bot: opponent_rates.get(bot["name"], 0.5))
+                expert_pool = sorted(expert_pool, key=lambda bot: opponent_rates.get(bot["name"], 0.5))
                 expert_pool = expert_pool[:max(6, len(expert_pool) // 3)]
-            experts = choose_experts(expert_pool)
+            experts = [{"executable": teacher}] if teacher else choose_experts(expert_pool)
             print(
                 f"Imitation warmup: {args.imitation_games} games from {len(experts)} historical versions.",
                 flush=True,
@@ -1182,7 +1533,8 @@ def main() -> None:
             for index in range(args.imitation_games):
                 expert = experts[index % len(experts)]
                 features, labels = collect_demonstration(
-                    expert["executable"], args.seed + 50_000_000 + index * 17, index % 2
+                    expert["executable"], args.seed + 50_000_000 + index * 17, index % 2,
+                    model.w1.shape[0] == DUEL_OBS_SIZE,
                 )
                 demo_observations.extend(features)
                 demo_labels.extend(labels)
@@ -1195,10 +1547,16 @@ def main() -> None:
             imitation_loss = fit_imitation(model, demo_observations, demo_labels, device)
             print(f"Imitation warmup complete: samples={len(demo_labels):,}, loss={imitation_loss:.4f}.", flush=True)
             save_weights_atomic(run_dir / "warmstart.npz", model_weights(model))
+        if args.practice_warmup:
+            practice.warm_start(model, args.practice_warmup)
+            save_weights_atomic(run_dir / "warmstart.npz", model_weights(model))
 
     if args.resume and state.get("reference_model") is not None:
-        reference_model = PPOModel(init_weights(args.seed)).to(device)
+        reference_model = PPOModel(model_weights(model)).to(device)
         reference_model.load_state_dict(state["reference_model"])
+    elif duel_training and not args.resume:
+        # Regularize against the released policy before the practice warm start.
+        reference_model = PPOModel(initial_weights).to(device)
     else:
         reference_model = PPOModel(model_weights(model)).to(device)
     reference_model.eval()
@@ -1215,13 +1573,23 @@ def main() -> None:
     best_screen = state.get("best_screen")
     weak_opponent_names = sorted(set(args.weak_opponents or state.get("weak_opponent_names") or []))
     opponents_by_name = {opponent["name"]: opponent["executable"] for opponent in opponents}
+    if args.win_rate_objective and not args.resume and not weak_opponent_names:
+        weak_opponent_names = sorted(
+            name for name in opponents_by_name if opponent_rates.get(name, MINIMUM_WIN_TARGET) < MINIMUM_WIN_TARGET
+        )
     missing = set(weak_opponent_names) - opponents_by_name.keys()
     if missing:
         raise SystemExit(f"unknown weak opponents: {', '.join(sorted(missing))}")
-    weak_pool = list(dict.fromkeys(opponents_by_name[name] for name in weak_opponent_names))
+    weak_pool = []
+    if not args.win_rate_objective:
+        weak_pool = list(dict.fromkeys(opponents_by_name[name] for name in weak_opponent_names))
     if weak_pool and not self_play_enabled:
         raise SystemExit("--weak-opponents requires archived self-play opponents")
-    if weak_pool:
+    if args.win_rate_objective:
+        self_play_rate = 0.15
+        print("Training mix: up to 30% below 50%, up to 25% for opponents between 50% and 90%, "
+              "15% self-play when available, remainder full pool.", flush=True)
+    elif weak_pool:
         self_play_rate = 0.20
         print(f"Training mix: 20% weak pool, 60% full pool, 20% self-play. "
               f"Weak pool: {', '.join(weak_opponent_names)}.", flush=True)
@@ -1239,7 +1607,7 @@ def main() -> None:
                 or prior.get("opponent_names") != opponent_names or not prior.get("best_key")):
             raise SystemExit("reference run must have an official score from the same opponent pool, seed and map count")
         ref_episode = prior["best_episode"]
-        ref_score = prior["best_key"][0]
+        ref_score = prior["best_key"][-1]
         if args.reference_episode is not None:
             ref_episode = args.reference_episode
             with (args.reference_run / "progress.jsonl").open(encoding="utf-8") as stream:
@@ -1262,14 +1630,19 @@ def main() -> None:
           f"reference KL coefficient={args.reference_kl_coef:g}, "
           f"screen={screen_games} maps per side and opponent.", flush=True)
 
+    score_weights = state.get("score_opponent_weights") or {}
+    score_probabilities = [score_weights[name] for name in opponent_names] if score_weights else None
+
     def save_state():
         save_training_state(
             run_dir, model, optimizer, episodes_done, opponent_names, opponent_rates,
             best_key, best_episode, args.hybrid, args.official_score,
             gae_lambda=gae_lambda, screen_games=screen_games, best_screen=best_screen,
             rollout_seed=rollout_seed, score_reference=score_reference, weak_opponent_names=weak_opponent_names,
-            win_bonus_points=args.win_bonus_points,
+            win_bonus_points=args.win_bonus_points, win_rate_objective=args.win_rate_objective,
+            score_teacher=practice.signature if practice is not None else None,
             reference_model=reference_model, reference_kl_coef=args.reference_kl_coef,
+            score_opponent_weights=score_weights,
         )
 
     if not args.resume:
@@ -1295,7 +1668,8 @@ def main() -> None:
         print(f"PPO time budget: {args.training_hours:g}h before final evaluation.", flush=True)
     gamma = 1.0 if args.official_score else GAMMA
     games_since_report = 0
-    opponent_mix = dict.fromkeys(("weak", "full", "self_play"), 0)
+    mix_groups = ("below_50", "below_90") if args.win_rate_objective else ("weak",)
+    opponent_mix = dict.fromkeys((*mix_groups, "full", "self_play"), 0)
     losses = []
     next_report = ((episodes_done // args.report_every) + 1) * args.report_every
     next_eval = ((episodes_done // args.eval_every) + 1) * args.eval_every if args.eval_every else math.inf
@@ -1310,19 +1684,82 @@ def main() -> None:
             print(f"Self-play: {self_play_rate:.0%} of training games against "
                   f"{len(frozen_policies) + len(packaged_policies)} archived versions and recent snapshots.", flush=True)
 
+        baseline_rows = None
+        baseline_path = run_dir / "start_screen.json"
+        if duel_training and baseline_path.is_file():
+            saved_baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            if saved_baseline["settings"] == screen_settings:
+                baseline_rows = saved_baseline["rows"]
+
         def screen_checkpoint(candidate, *, incumbent=False):
-            nonlocal best_key, best_episode, best_screen, last_screen_episode
+            nonlocal best_key, best_episode, best_screen, last_screen_episode, reference_score, score_reference
+            nonlocal baseline_rows, score_weights, score_probabilities
             episode = best_episode if incumbent else episodes_done
-            if self_play_enabled and not incumbent:
+            if duel_training and episode == 0:
+                candidate = load_weights(run_dir / "release_baseline.npz")
+                if candidate is None:
+                    raise ValueError("missing release baseline weights")
+            if (self_play_enabled or args.win_rate_objective or practice is not None) and not incumbent:
                 save_weights_atomic(snapshot_dir / f"{episode:09d}.npz", candidate)
             rows = screen_evaluation(
                 candidate, opponents, screen_games, args.seed, episode, run_dir,
                 label="screen_incumbent" if incumbent else "screen",
                 executor=executor, hybrid=args.hybrid, fixed_maps=args.hybrid or args.official_score,
             )
+            if duel_training and baseline_rows is None:
+                if episode == 0:
+                    baseline_rows = rows
+                else:
+                    baseline = load_weights(run_dir / "release_baseline.npz")
+                    if baseline is None:
+                        raise ValueError("missing release baseline weights")
+                    baseline_rows = screen_evaluation(baseline, opponents, screen_games, args.seed, 0, run_dir,
+                                                      "release_baseline", executor, args.hybrid, fixed_maps=True)
+                temp = baseline_path.with_suffix(".tmp")
+                temp.write_text(json.dumps({"settings": screen_settings, "rows": baseline_rows}), encoding="utf-8")
+                temp.replace(baseline_path)
+            if opening_names and not incumbent:
+                score_weights = score_sampling_weights(rows, opening_names)
+                score_probabilities = [score_weights[name] for name in opponent_names]
+                print("Score training mix: " + ", ".join(
+                    f"{name}={score_weights[name]:.1%}" for name in opponent_names
+                ), flush=True)
+                if args.score_tempo:
+                    opening_rows = [row for row in rows if row["opponent"] in opening_names]
+                    duel_rows = [row for row in rows if row["opponent"] not in opening_names]
+                    first_hits = sum(row["first_hit_games"] for row in opening_rows)
+                    opening_first_hit = sum(row["first_hit_seconds"] * row["first_hit_games"] for row in opening_rows)
+                    reload_hits = sum(row["reload_close_hits_taken"] for row in duel_rows)
+                    reload_frames = sum(row["reload_close_frames"] for row in duel_rows)
+                    print(f"Score drills at {episode:,}: opening first hit={opening_first_hit / max(1, first_hits):.1f}s, "
+                          f"opening speed={np.mean([row['own_time'] for row in opening_rows]):.1f}, "
+                          f"duel HP={np.mean([row['own_survive'] for row in duel_rows]):.1f}, "
+                          f"duel reload hits taken={1000 * reload_hits / max(1, reload_frames):.1f}/1000 close frames.",
+                          flush=True)
             current_rates = opponent_rates if episode == episodes_done else None
             key = record_screen(rows, run_dir, episode, current_rates, args.hybrid, args.official_score,
-                                reference_score, weak_opponent_names)
+                                reference_score, weak_opponent_names, args.win_rate_objective, baseline_rows)
+            if practice is not None:
+                avg_score = key[-1]
+                if episode == 0 and reference_score is None:
+                    reference_score = avg_score
+                    score_reference = {"run": run_dir.name, "episode": 0, "score": avg_score, "screen": screen_settings}
+                # If rescreening an incumbent its weights may differ from the current optimizer model.
+                candidate_model = PPOModel(candidate).to(device)
+                imitation = practice.validation_loss(candidate_model)
+                drive_rate = practice.held_out_drive_rate(candidate_model)
+                delta = avg_score - reference_score if reference_score is not None else None
+                append_jsonl(run_dir / "progress.jsonl", {
+                    "type": "practice_validation", "episodes": episode, "teacher_loss": imitation,
+                    "local_score_40": 40 * avg_score, "score_delta_per_game": delta,
+                    "held_out_safe_drive_rate": drive_rate,
+                })
+                comparison = f"vs_start={40 * delta:+.1f}, " if delta is not None else ""
+                print(f"Score screen: local_score_40={40 * avg_score:.1f}, "
+                      f"{comparison}held_out_teacher_loss={imitation:.3f}.", flush=True)
+                if drive_rate is not None:
+                    print(f"Held-out reload frames: {drive_rate:.1%} chose a safe drive at the reference turn.",
+                          flush=True)
             if incumbent or best_key is None or key > best_key:
                 best_key = key
                 best_screen = screen_settings
@@ -1342,31 +1779,54 @@ def main() -> None:
                 screen_checkpoint(incumbent, incumbent=True)
             if best_key is None or (rescore_best and last_screen_episode != episodes_done):
                 screen_checkpoint(model_weights(model))
+        if args.win_rate_objective:
+            below_50, below_90 = win_rate_pools(opponents, opponent_rates)
         while episodes_done < args.episodes and time.perf_counter() < deadline:
             count = min(args.batch_games, args.episodes - episodes_done)
             snapshot = model_weights(model)
             sample_rng = np.random.default_rng(rollout_seed + episodes_done * 31 + 5)
             self_play_pool = [*frozen_policies, *packaged_policies, *recent_policies]
+            self_share = self_play_rate if self_play_pool else 0.0
+            if args.win_rate_objective:
+                # Bound the share when only a few opponents remain below a threshold.
+                below_50_cutoff = self_share + min(0.30, 0.05 * len(below_50))
+                below_90_cutoff = below_50_cutoff + min(0.25, 0.04 * len(below_90))
             tasks = []
             for offset in range(count):
                 episode_number = episodes_done + offset
-                draw = sample_rng.random() if self_play_pool else 1.0
-                if draw < self_play_rate:
+                opening_drill = False
+                draw = sample_rng.random() if self_play_pool or args.win_rate_objective else 1.0
+                if draw < self_share:
                     opponent = self_play_pool[int(sample_rng.integers(len(self_play_pool)))]
                     opponent_mix["self_play"] += 1
+                elif args.win_rate_objective and draw < below_50_cutoff:
+                    opponent = below_50[int(sample_rng.integers(len(below_50)))]
+                    opponent_mix["below_50"] += 1
+                elif args.win_rate_objective and draw < below_90_cutoff:
+                    opponent = below_90[int(sample_rng.integers(len(below_90)))]
+                    opponent_mix["below_90"] += 1
                 elif weak_pool and draw < self_play_rate + 0.20:
                     opponent = weak_pool[int(sample_rng.integers(len(weak_pool)))]
                     opponent_mix["weak"] += 1
                 else:
-                    index = (int(sample_rng.integers(len(opponents))) if weak_pool else
-                             sample_opponent_index(opponents, opponent_rates, sample_rng))
+                    uniform = weak_pool or args.win_rate_objective or (practice is not None and not duel_training)
+                    if score_probabilities:
+                        index = int(sample_rng.choice(len(opponents), p=score_probabilities))
+                    elif uniform:
+                        index = int(sample_rng.integers(len(opponents)))
+                    else:
+                        index = sample_opponent_index(opponents, opponent_rates, sample_rng)
                     opponent = opponents[index]["executable"]
+                    opening_drill = opponents[index]["name"] in opening_names
                     opponent_mix["full"] += 1
                 seed = rollout_seed + 100_000 + episode_number * 9_973
                 learner_side = episode_number % 2
                 action_seed = rollout_seed + 700_000 + episode_number * 7_919 + learner_side
                 tasks.append((snapshot, opponent, seed, learner_side, action_seed, args.hybrid,
-                              args.official_score, args.win_bonus_points))
+                              args.official_score, args.win_bonus_points, args.win_rate_objective,
+                              teacher if (episode_number // 2) % 4 == 0 else None, practice is not None,
+                              bool(opening_names) and episode_number % 31 == 0,
+                              args.score_tempo, opening_drill))
 
             if executor is None:
                 batch = [train_episode_worker(task) for task in tasks]
@@ -1377,6 +1837,9 @@ def main() -> None:
             loss = ppo_update(
                 model, optimizer, trajectories, device, gamma=gamma, gae_lambda=gae_lambda,
                 reference_model=reference_model, reference_kl_coef=args.reference_kl_coef,
+                practice=practice,
+                teacher_weight=0.15 if args.score_tempo else 0.15 + 0.55 * max(0.0, 1.0 - episodes_done / 8192),
+                hybrid=args.hybrid,
             )
             losses.append(loss)
             recent.extend(batch_results)
@@ -1393,6 +1856,8 @@ def main() -> None:
                 if self_play_enabled:
                     recent_policies = [*recent_policies, (candidate, args.hybrid)][-3:]
                 screen_checkpoint(candidate)
+                if args.win_rate_objective:
+                    below_50, below_90 = win_rate_pools(opponents, opponent_rates)
                 next_eval = (episodes_done // args.eval_every + 1) * args.eval_every
 
             if should_report:
@@ -1410,10 +1875,17 @@ def main() -> None:
                                 f"({min(1, elapsed / budget_seconds):.1%}), projected {estimated_target:,} games")
                 eval_text = "not evaluated"
                 if best_key is not None:
-                    if args.official_score:
-                        eval_text = f"best screen own_score={best_key[0]:.2f}/game, checkpoint_game={best_episode}"
+                    if args.win_rate_objective:
+                        _, passed, average, minimum, score = best_key
+                        eval_text = (f"best screen avg={average:.1%}, min={minimum:.1%}, "
+                                     f"@90={passed}/{len(opponents)}, own_score={score:.2f}/game, "
+                                     f"checkpoint_game={best_episode}")
+                    elif args.official_score:
+                        eval_text = f"best screen own_score={best_key[-1]:.2f}/game, checkpoint_game={best_episode}"
+                        if practice is not None:
+                            eval_text += f", best_local_score_40={40 * best_key[-1]:.1f}"
                         if reference_score is not None:
-                            eval_text += f", reference={reference_score:.2f}, best_vs_reference={best_key[0] - reference_score:+.2f}"
+                            eval_text += f", reference={reference_score:.2f}, best_vs_reference={best_key[-1] - reference_score:+.2f}"
                     else:
                         eval_text = (f"best screen min={best_key[0]:.1%}, avg={best_key[-1]:.1%}, "
                                      f"checkpoint_game={best_episode}")
@@ -1425,6 +1897,11 @@ def main() -> None:
                 avg_distance = sum(row["distance"] * row["distance_samples"] for row in window) / max(distance_samples, 1)
                 first_hits = [row["first_hit_seconds"] for row in window if row["first_hit_seconds"] is not None]
                 first_hit = float(np.mean(first_hits)) if first_hits else 0.0
+                first_shots = [row["first_shot_seconds"] for row in window if row["first_shot_seconds"] is not None]
+                first_shot = float(np.mean(first_shots)) if first_shots else 0.0
+                safe_shots = [row["first_safe_shot_seconds"] for row in window if row["first_safe_shot_seconds"] is not None]
+                first_safe_shot = float(np.mean(safe_shots)) if safe_shots else None
+                safe_shot_text = f"first_safe≈{first_safe_shot:.1f}s " if first_safe_shot is not None else ""
                 opponent_first_hits = [
                     row["opp_first_hit_seconds"] for row in window if row["opp_first_hit_seconds"] is not None
                 ]
@@ -1432,6 +1909,10 @@ def main() -> None:
                 generation = math.ceil(episodes_done / args.batch_games)
                 total_generations = math.ceil(args.episodes / args.batch_games)
                 own_means = {name: mean(name) for name in OWN_SCORE_FIELDS}
+                damage_taken = mean("damage_received")
+                reload_hits = mean("reload_close_hits_taken")
+                exchange_text = (f"damage_taken={damage_taken:.1f}HP close_reload_hits_taken={reload_hits:.2f}/game "
+                                 if args.score_tempo else "")
                 if args.official_score:
                     score_text = " ".join(f"{name}={value:.1f}" for name, value in own_means.items())
                 else:
@@ -1444,8 +1925,8 @@ def main() -> None:
                     f"recent W/D={recent_wins}/{recent_draws} ({recent_wins / max(len(window), 1):.1%}) "
                     f"{score_text} hit={sum(row['hits'] for row in window) / max(sum(row['shots'] for row in window), 1):.1%} "
                     f"aim={aim_error:.1f}deg dist={avg_distance:.1f} "
-                    f"first_hit={first_hit:.1f}s opp_first={opponent_first_hit:.1f}s "
-                    f"loss={float(np.mean(losses)) if losses else 0.0:.4f} "
+                    f"{safe_shot_text}first_shot={first_shot:.1f}s first_hit={first_hit:.1f}s opp_first={opponent_first_hit:.1f}s "
+                    f"{exchange_text}loss={float(np.mean(losses)) if losses else 0.0:.4f} "
                     f"rate={rate:.2f} games/s ETA={eta_seconds / 3600:.1f}h; {eval_text}"
                 )
                 print(line, flush=True)
@@ -1479,7 +1960,9 @@ def main() -> None:
                     row,
                 )
                 append_jsonl(run_dir / "progress.jsonl", {
-                    "type": "training", "gae_lambda": gae_lambda, "opponent_mix": opponent_mix, **row,
+                    "type": "training", "gae_lambda": gae_lambda, "opponent_mix": opponent_mix,
+                    "first_shot_seconds": first_shot, "first_safe_shot_seconds": first_safe_shot,
+                    "avg_damage_taken": damage_taken, "avg_close_reload_hits_taken": reload_hits, **row,
                 })
                 save_state()
                 opponent_mix = dict.fromkeys(opponent_mix, 0)

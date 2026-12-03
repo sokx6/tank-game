@@ -6,10 +6,89 @@ import math
 
 import numpy as np
 
-from rl_policy import ACTIONS, FORWARD_VALUES, TURN_VALUES, encode
+from rl_policy import ACTIONS, FORWARD_VALUES, OBS_SIZE, TURN_VALUES, encode, load_weights as load_base_weights
 
 
 ACTION_REPEAT = 1
+CLOSE_RANGE = 5.0
+DUEL_INPUTS = 9
+DUEL_OBS_SIZE = OBS_SIZE + DUEL_INPUTS
+ZONE_MARGIN, CLOSE_EXCHANGE, SHELL_RISK = range(OBS_SIZE + 6, DUEL_OBS_SIZE)
+
+
+def load_weights(path, allow_legacy=False):
+    return load_base_weights(path, allow_legacy, extra_inputs=DUEL_INPUTS)
+
+
+def close_exchange(obs):
+    me, enemy = obs["self"], obs["enemy"]
+    return enemy["alive"] and math.hypot(enemy["x"] - me["x"], enemy["y"] - me["y"]) <= CLOSE_RANGE
+
+
+def observed_enemy_release(obs, previous_hp, previous_shells, last_release):
+    """Date a release from the first visible shell position or an immediate close hit."""
+    me, enemy, tick = obs["self"], obs["enemy"], obs["frame"]
+    for shell in obs["shells"]:
+        if not shell["mine"] and math.hypot(shell["x"] - enemy["x"] - 1.7 * shell["dx"],
+                                            shell["y"] - enemy["y"] - 1.7 * shell["dy"]) < 0.09:
+            return tick
+    if (previous_hp is None or previous_hp - me["hp"] < 9.9 or tick - last_release < 15
+            or math.hypot(me["x"] - enemy["x"], me["y"] - enemy["y"]) > 1.7 + 0.42 + 0.02):
+        return last_release
+    for shell in previous_shells:
+        if shell["mine"]:
+            continue
+        rx, ry = me["x"] - shell["x"], me["y"] - shell["y"]
+        travel = min(1.2, max(0.0, rx * shell["dx"] + ry * shell["dy"]))
+        if math.hypot(rx - travel * shell["dx"], ry - travel * shell["dy"]) <= 0.44:
+            return last_release
+    return tick
+
+
+class DuelHistory:
+    """Track the opposing gun using only observations available in a submitted match."""
+
+    def __init__(self):
+        self.previous = None
+        self.previous_shells = ()
+        self.last_release = -100
+
+    def features(self, obs, side):
+        me, enemy, zone, tick = obs["self"], obs["enemy"], obs["zone"], obs["frame"]
+        x, y, ex, ey = me["x"], me["y"], enemy["x"], enemy["y"]
+        gap = math.hypot(ex - x, ey - y)
+        heading = math.radians(me["heading"])
+        enemy_heading = math.radians(enemy["heading"])
+        angle = math.atan2(y - ey, x - ex) - enemy_heading
+        sign = -1 if side else 1
+        turn = speed = 0.0
+        if self.previous is not None:
+            old_tick, old_x, old_y, old_heading, _ = self.previous
+            elapsed = max(1, tick - old_tick)
+            turn = ((enemy["heading"] - old_heading + 180) % 360 - 180) / elapsed
+            speed = ((x - old_x) * math.cos(heading) + (y - old_y) * math.sin(heading)) / (0.25 * elapsed)
+        previous_hp = self.previous[4] if self.previous is not None else None
+        self.last_release = observed_enemy_release(obs, previous_hp, self.previous_shells, self.last_release)
+        self.previous_shells = obs["shells"]
+        self.previous = tick, x, y, enemy["heading"], me["hp"]
+        incoming = False
+        for shell in obs["shells"]:
+            if shell["mine"]:
+                continue
+            dx, dy = shell["dx"], shell["dy"]
+            rx, ry = x - shell["x"], y - shell["y"]
+            incoming |= 0 < rx * dx + ry * dy <= 6 and abs(rx * dy - ry * dx) <= 1.2
+        reload_left = max(0, 15 - (tick - self.last_release)) / 15
+        vx, vy = obs["enemy_velocity"]
+        flight = max(0, gap - 0.5) / 12
+        aim = math.atan2(ey + flight * vy - y, ex + flight * vx - x)
+        lead_turn = (math.degrees(aim - heading) + 180) % 360 - 180
+        margin = zone["radius"] - math.hypot(x - zone["x"], y - zone["y"])
+        close = close_exchange(obs)
+        risk = incoming or (close and reload_left <= 0.2 and math.cos(angle) >= 0.85)
+        return (reload_left, sign * max(-1, min(1, turn / 18)), max(-1, min(1, speed)),
+                sign * math.sin(angle), math.cos(angle), sign * max(-1, min(1, lead_turn / 18)),
+                max(-1, min(1, margin / 4)), float(close), float(risk))
 
 
 def track_enemy_motion(obs: dict, previous: tuple | None) -> tuple[dict, tuple]:
@@ -69,12 +148,17 @@ def encode_for_side(
     grid: list[list[int]],
     side: int,
     mirrored_grid: list[list[int]] | None = None,
+    duel: DuelHistory | None = None,
 ) -> np.ndarray:
     if side == 0:
-        return encode(obs, grid)
-    if mirrored_grid is None:
-        mirrored_grid = [row[::-1] for row in grid]
-    return encode(orient_observation(obs, side, len(grid[0])), mirrored_grid)
+        base = encode(obs, grid)
+    else:
+        if mirrored_grid is None:
+            mirrored_grid = [row[::-1] for row in grid]
+        base = encode(orient_observation(obs, side, len(grid[0])), mirrored_grid)
+    if duel is None:
+        return base
+    return np.concatenate((base, np.asarray(duel.features(obs, side), dtype=np.float32)))
 
 
 def action_from_id(action_id: int, side: int) -> dict:

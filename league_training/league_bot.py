@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from rl_policy import forward_numpy, load_weights
-from league_training.policy import action_from_id, encode_for_side, normalize_grid, track_enemy_motion
+from rl_policy import forward_numpy
+from league_training.policy import (
+    DUEL_OBS_SIZE, DuelHistory, action_from_id, encode_for_side, load_weights, normalize_grid, track_enemy_motion,
+)
 
 
 class LeagueBot:
@@ -30,17 +32,18 @@ class LeagueBot:
         self.oriented_grid = self.grid if self.side == 0 else [row[::-1] for row in self.grid]
         self.enemy_track = None
         self.gunnery = None
+        self.duel = DuelHistory() if self.weights["w1"].shape[0] == DUEL_OBS_SIZE else None
         if self.use_gunnery:
-            from league_training.gunnery import LeagueGunnery
+            from league_training.gunnery import DuelGunnery, LeagueGunnery
 
-            self.gunnery = LeagueGunnery()
+            self.gunnery = DuelGunnery() if self.duel else LeagueGunnery()
             self.gunnery.on_match_start(info | {"map": info["map"] | {"grid": self.grid}})
 
     def decide(self, obs: dict) -> dict:
         if self.weights is None or self.grid is None:
             raise RuntimeError("on_match_start must be called before decide")
         tracked, self.enemy_track = track_enemy_motion(obs, self.enemy_track)
-        features = encode_for_side(tracked, self.grid, self.side, self.oriented_grid)
+        features = encode_for_side(tracked, self.grid, self.side, self.oriented_grid, self.duel)
         probabilities, _ = forward_numpy(features, self.weights)
         action_id = int(probabilities.argmax())
         action = action_from_id(action_id, self.side)

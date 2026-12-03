@@ -2,6 +2,7 @@
 
 import math
 
+from seedcup.game.engine import ray_circle, ray_wall
 from seedcup.game.maps import cell_x
 
 from my_bot import MyBot, SHELL_SPEED, TANK_RADIUS, TANK_SPEED, angle_delta, clamp, distance
@@ -119,29 +120,23 @@ class TacticalBot(MyBot):
             turn = clamp(angle_delta(angle, heading) / TURN_STEP, -1, 1)
             h = math.radians(heading + turn * TURN_STEP)
             dx, dy = math.cos(h), math.sin(h)
-            sx, sy = x + MUZZLE * dx, y + MUZZLE * dy
-            hits = [False] * len(paths)
-            blocked = False
-            for tick in range(max(0, intercept - 3) + 1, min(len(paths), intercept + 4) + 1):
-                if tick == max(0, intercept - 3) + 1:
-                    if not self.line_clear(x, y, sx + dx * (tick - 1) * 1.2,
-                                           sy + dy * (tick - 1) * 1.2):
+            step = 6 * SHELL_STEP
+            horizon = len(paths[0])
+            wall = ray_wall(self, x, y, dx, dy, MUZZLE + horizon * step + 1.0)
+            confidence = 0.0
+            for weight, path in zip(fractions, paths):
+                for tick, (tx, ty) in enumerate(path):
+                    start = MUZZLE + tick * step
+                    if start >= wall - 1e-9:
                         break
-                    sx += dx * (tick - 1) * 1.2
-                    sy += dy * (tick - 1) * 1.2
-                targets = [path[tick - 1] for path in paths]
-                for _ in range(6):
-                    sx += dx * SHELL_STEP
-                    sy += dy * SHELL_STEP
-                    if self.is_wall(cell_x(sx), math.floor(sy)):
-                        blocked = True
+                    sx, sy = x + start * dx, y + start * dy
+                    if (tx - sx) ** 2 + (ty - sy) ** 2 <= HIT_RADIUS ** 2:
+                        contact = 0.0
+                    else:
+                        contact = ray_circle(sx, sy, dx, dy, tx, ty, HIT_RADIUS)
+                    if contact <= step + 1e-9 and start + contact < wall - 1e-9:
+                        confidence += weight
                         break
-                    for index, (tx, ty) in enumerate(targets):
-                        if not hits[index] and (sx - tx) ** 2 + (sy - ty) ** 2 <= HIT_RADIUS ** 2:
-                            hits[index] = True
-                if blocked or all(hits):
-                    break
-            confidence = sum(w for w, hit in zip(fractions, hits) if hit)
             value = confidence - 0.004 * abs(angle_delta(mean, heading + turn * TURN_STEP))
             if value > best[0]:
                 best = (value, turn, confidence)
@@ -170,7 +165,7 @@ class TacticalBot(MyBot):
                     break
         return paths
 
-    def combat_move(self, obs, aim_turn, maneuver, projectiles):
+    def combat_move(self, obs, aim_turn, maneuver, projectiles, *, prepare_shot=False):
         me, enemy, zone = obs["self"], obs["enemy"], obs["zone"]
         ex, ey = enemy["x"], enemy["y"]
         start_bearing = math.degrees(math.atan2(ey - me["y"], ex - me["x"]))
@@ -199,6 +194,10 @@ class TacticalBot(MyBot):
                     score += outside * 2.0
                 if tick == 0:
                     score += abs(angle_delta(desired, h)) * (0.12 if me["reload"] <= 0.2 else 0.01)
+                if prepare_shot and tick == min(len(projectiles) - 1, round(me["reload"] * 10) - 2):
+                    bearing = math.degrees(math.atan2(ey - y, ex - x))
+                    turns_left = max(1, round(me["reload"] * 10) - tick - 1)
+                    score += max(0.0, abs(angle_delta(bearing, h)) - turns_left * TURN_STEP) / TURN_STEP
             gap = distance(x, y, ex, ey)
             score += abs(gap - self.IDEAL_DISTANCE) * 0.8
             if me["reload"] > 0.2:
