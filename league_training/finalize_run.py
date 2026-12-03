@@ -51,24 +51,32 @@ def finalize(args: argparse.Namespace) -> None:
     win_rate_objective = state.get("win_rate_objective", False)
     guarded = (run / "release_baseline.npz").is_file()
     with (run / "progress.jsonl").open(encoding="utf-8") as stream:
-        screens = {
-            row["episodes"]: row
-            for row in map(json.loads, stream)
-            if row.get("phase") == "screen"
-            and 0 < row["episodes"] <= state["episodes_done"]
-            and row["maps_per_side"] == state["screen_games"]
-        }
+        progress = list(map(json.loads, stream))
+    accepted = {
+        row["episodes"] for row in progress
+        if row.get("type") == "checkpoint_decision" and row.get("accepted")
+    }
+    screens = {
+        row["episodes"]: row
+        for row in progress
+        if row.get("phase") == "screen"
+        and 0 < row["episodes"] <= state["episodes_done"]
+        and row["maps_per_side"] == state["screen_games"]
+        and (not state.get("paired_fresh_screens") or row["episodes"] in accepted)
+    }
     def screen_key(row):
         if win_rate_objective:
             return win_rate_key(row, row["own_score"])
+        if state.get("paired_fresh_screens"):
+            return row["episodes"]
         if guarded:
             return -row["component_regression"], row["own_score"]
         return row["own_score"], row["passed_90"]
 
     leaders = sorted(screens.values(), key=screen_key, reverse=True)[:3]
-    if not leaders:
+    if not leaders and not state.get("paired_fresh_screens"):
         raise SystemExit("no trained checkpoints have a screen evaluation")
-    if guarded:
+    if guarded and leaders:
         highest_total = max(screens.values(), key=lambda row: row["own_score"])
         if highest_total not in leaders:
             leaders[-1] = highest_total

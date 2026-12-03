@@ -783,6 +783,7 @@ def save_training_state(
     screen_lr_decay: float = 0.5,
     min_learning_rate: float = 5e-6,
     screen_failures: int = 0,
+    paired_fresh_screens: bool = False,
 ) -> None:
     weights = model_weights(model)
     save_weights_atomic(run_dir / "latest.npz", weights)
@@ -813,6 +814,7 @@ def save_training_state(
         "screen_lr_decay": screen_lr_decay,
         "min_learning_rate": min_learning_rate,
         "screen_failures": screen_failures,
+        "paired_fresh_screens": paired_fresh_screens,
         "torch_rng_state": torch.get_rng_state(),
         "cuda_rng_state": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
     }
@@ -1319,6 +1321,8 @@ def parse_args() -> argparse.Namespace:
                         help="multiply the learning rate by this value after a rejected checkpoint when rollback is enabled")
     parser.add_argument("--min-learning-rate", type=float, default=5e-6,
                         help="learning-rate floor after rejected checkpoints when rollback is enabled")
+    parser.add_argument("--paired-fresh-screens", action="store_true",
+                        help="compare each candidate with the current best on the same newly generated map panel")
     parser.add_argument("--final-eval-games", type=int, default=200, help="held-out maps per side and opponent after training, 0 disables it")
     parser.add_argument("--evaluate-only", action="store_true")
     parser.add_argument("--evaluation-weights", type=Path, help="weights for --evaluate-only; defaults to run-dir/best.npz then latest.npz")
@@ -1359,6 +1363,8 @@ def parse_args() -> argparse.Namespace:
         parser.error("min-learning-rate must be finite and positive")
     if args.max_screen_regressions and not args.official_score:
         parser.error("max-screen-regressions requires --official-score")
+    if args.paired_fresh_screens and not (args.official_score and args.max_screen_regressions):
+        parser.error("paired-fresh-screens requires --official-score and a positive --max-screen-regressions")
     if args.rollout_seed is not None and args.rollout_seed < 0:
         parser.error("rollout-seed must be non-negative")
     if args.reference_run and not args.official_score:
@@ -1507,6 +1513,8 @@ def main() -> None:
             raise SystemExit("resume with the same --screen-lr-decay setting as saved state")
         if not math.isclose(float(state.get("min_learning_rate", 5e-6)), args.min_learning_rate):
             raise SystemExit("resume with the same --min-learning-rate setting as saved state")
+        if bool(state.get("paired_fresh_screens", False)) != args.paired_fresh_screens:
+            raise SystemExit("resume with the same --paired-fresh-screens setting as saved state")
         model = PPOModel({name: tensor.numpy() for name, tensor in state["model"].items()}).to(device)
         optimizer = torch.optim.Adam(model.parameters(), lr=3e-4)
         optimizer.load_state_dict(state["optimizer"])
@@ -1682,6 +1690,7 @@ def main() -> None:
             screen_lr_decay=args.screen_lr_decay,
             min_learning_rate=args.min_learning_rate,
             screen_failures=screen_failures,
+            paired_fresh_screens=args.paired_fresh_screens,
         )
 
     if not args.resume:
@@ -1744,8 +1753,18 @@ def main() -> None:
             rows = screen_evaluation(
                 candidate, opponents, screen_games, args.seed, episode, run_dir,
                 label="screen_incumbent" if incumbent else "screen",
-                executor=executor, hybrid=args.hybrid, fixed_maps=args.hybrid or args.official_score,
+                executor=executor, hybrid=args.hybrid,
+                fixed_maps=(args.hybrid or args.official_score) and not args.paired_fresh_screens,
             )
+            paired_incumbent_rows = None
+            if args.paired_fresh_screens and not incumbent and best_key is not None:
+                incumbent_weights = load_weights(run_dir / "best.npz")
+                if incumbent_weights is None:
+                    raise ValueError("could not reload best.npz for paired fresh-map screening")
+                paired_incumbent_rows = screen_evaluation(
+                    incumbent_weights, opponents, screen_games, args.seed, episode, run_dir,
+                    label="paired_incumbent", executor=executor, hybrid=args.hybrid, fixed_maps=False,
+                )
             if duel_training and baseline_rows is None:
                 if episode == 0:
                     baseline_rows = rows
@@ -1777,8 +1796,14 @@ def main() -> None:
                           f"duel reload hits taken={1000 * reload_hits / max(1, reload_frames):.1f}/1000 close frames.",
                           flush=True)
             current_rates = opponent_rates if episode == episodes_done else None
+            comparison_rows = paired_incumbent_rows if paired_incumbent_rows is not None else baseline_rows
+            paired_reference_score = (
+                float(np.mean([row["own_score"] for row in paired_incumbent_rows]))
+                if paired_incumbent_rows is not None else None
+            )
+            screen_reference_score = paired_reference_score if paired_reference_score is not None else reference_score
             key = record_screen(rows, run_dir, episode, current_rates, args.hybrid, args.official_score,
-                                reference_score, weak_opponent_names, args.win_rate_objective, baseline_rows)
+                                screen_reference_score, weak_opponent_names, args.win_rate_objective, comparison_rows)
             if practice is not None:
                 avg_score = key[-1]
                 if episode == 0 and reference_score is None:
@@ -1788,7 +1813,7 @@ def main() -> None:
                 candidate_model = PPOModel(candidate).to(device)
                 imitation = practice.validation_loss(candidate_model)
                 drive_rate = practice.held_out_drive_rate(candidate_model)
-                delta = avg_score - reference_score if reference_score is not None else None
+                delta = avg_score - screen_reference_score if screen_reference_score is not None else None
                 append_jsonl(run_dir / "progress.jsonl", {
                     "type": "practice_validation", "episodes": episode, "teacher_loss": imitation,
                     "local_score_40": 40 * avg_score, "score_delta_per_game": delta,
@@ -1801,6 +1826,21 @@ def main() -> None:
                     print(f"Held-out reload frames: {drive_rate:.1%} chose a safe drive at the reference turn.",
                           flush=True)
             improved = incumbent or best_key is None or key > best_key
+            if paired_incumbent_rows is not None:
+                regression = score_regression(rows, paired_incumbent_rows)
+                improved = regression <= 0.0 and key[1] > paired_reference_score
+                append_jsonl(run_dir / "progress.jsonl", {
+                    "type": "checkpoint_decision", "episodes": episode,
+                    "accepted": improved, "candidate_score": key[1],
+                    "incumbent_score": paired_reference_score,
+                    "component_regression": regression,
+                })
+                print(
+                    f"Paired fresh-map comparison at {episode:,}: candidate={key[1]:.2f}, "
+                    f"incumbent={paired_reference_score:.2f}, "
+                    f"decision={'accepted' if improved else 'rejected'}.",
+                    flush=True,
+                )
             if improved:
                 best_key = key
                 best_screen = screen_settings
@@ -1823,6 +1863,12 @@ def main() -> None:
                     f"consecutive_rejections={screen_failures}/{args.max_screen_regressions}.",
                     flush=True,
                 )
+                if opening_names and paired_incumbent_rows is not None:
+                    score_weights = score_sampling_weights(paired_incumbent_rows, opening_names)
+                    score_probabilities = [score_weights[name] for name in opponent_names]
+                    print("Restored-policy training mix: " + ", ".join(
+                        f"{name}={score_weights[name]:.1%}" for name in opponent_names
+                    ), flush=True)
                 if screen_failures >= args.max_screen_regressions:
                     stop_training = True
                     print("Stopping PPO early after consecutive rejected screens; retaining best.npz.", flush=True)
