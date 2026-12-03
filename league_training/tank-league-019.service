@@ -1,0 +1,13 @@
+[Unit]
+Description=Tank league 019 conservative official-score training
+After=network-online.target
+
+[Service]
+Type=exec
+WorkingDirectory=%h/tank-game
+Environment=PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+ExecStart=/bin/bash %h/tank-game/league_training/run_score_recovery.sh
+Restart=no
+
+[Install]
+WantedBy=default.target

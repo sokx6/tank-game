@@ -779,6 +779,10 @@ def save_training_state(
     reference_kl_coef: float = 0.0,
     score_teacher: dict | None = None,
     score_opponent_weights: dict[str, float] | None = None,
+    max_screen_regressions: int = 0,
+    screen_lr_decay: float = 0.5,
+    min_learning_rate: float = 5e-6,
+    screen_failures: int = 0,
 ) -> None:
     weights = model_weights(model)
     save_weights_atomic(run_dir / "latest.npz", weights)
@@ -805,6 +809,10 @@ def save_training_state(
         "reference_model": ({name: value.detach().cpu() for name, value in reference_model.state_dict().items()}
                             if reference_model is not None else None),
         "reference_kl_coef": reference_kl_coef,
+        "max_screen_regressions": max_screen_regressions,
+        "screen_lr_decay": screen_lr_decay,
+        "min_learning_rate": min_learning_rate,
+        "screen_failures": screen_failures,
         "torch_rng_state": torch.get_rng_state(),
         "cuda_rng_state": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
     }
@@ -1060,7 +1068,10 @@ def record_screen(
     if win_rate_objective:
         return win_rate_key(metrics, own_means["own_score"])
     if baseline_rows is not None:
-        return -regression, own_means["own_score"]
+        # The released policy is the guardrail. Among candidates that do not
+        # exceed the per-opponent component regression tolerance, maximize the
+        # actual mean official score rather than optimizing the worst component.
+        return float(regression <= 0.0), own_means["own_score"]
     return (own_means["own_score"],) if official_score else win_key
 
 
@@ -1302,6 +1313,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--eval-every", type=int, default=5_000, help="interim all-opponent evaluation interval, 0 disables it")
     parser.add_argument("--screen-games", type=int,
                         help="maps per side and opponent in interim evaluation (fresh runs: 5 with --official-score, otherwise 1)")
+    parser.add_argument("--max-screen-regressions", type=int, default=0,
+                        help="restore best weights after rejected official-score screens and stop after this many consecutive rejections; 0 disables rollback")
+    parser.add_argument("--screen-lr-decay", type=float, default=0.5,
+                        help="multiply the learning rate by this value after a rejected checkpoint when rollback is enabled")
+    parser.add_argument("--min-learning-rate", type=float, default=5e-6,
+                        help="learning-rate floor after rejected checkpoints when rollback is enabled")
     parser.add_argument("--final-eval-games", type=int, default=200, help="held-out maps per side and opponent after training, 0 disables it")
     parser.add_argument("--evaluate-only", action="store_true")
     parser.add_argument("--evaluation-weights", type=Path, help="weights for --evaluate-only; defaults to run-dir/best.npz then latest.npz")
@@ -1334,6 +1351,14 @@ def parse_args() -> argparse.Namespace:
         parser.error("learning-rate must be finite and positive")
     if not math.isfinite(args.reference_kl_coef) or args.reference_kl_coef < 0:
         parser.error("reference-kl-coef must be finite and non-negative")
+    if args.max_screen_regressions < 0:
+        parser.error("max-screen-regressions must be non-negative")
+    if not 0.0 < args.screen_lr_decay < 1.0:
+        parser.error("screen-lr-decay must be between 0 and 1 exclusive")
+    if not math.isfinite(args.min_learning_rate) or args.min_learning_rate <= 0:
+        parser.error("min-learning-rate must be finite and positive")
+    if args.max_screen_regressions and not args.official_score:
+        parser.error("max-screen-regressions requires --official-score")
     if args.rollout_seed is not None and args.rollout_seed < 0:
         parser.error("rollout-seed must be non-negative")
     if args.reference_run and not args.official_score:
@@ -1476,6 +1501,12 @@ def main() -> None:
         if ("reference_kl_coef" in state
                 and not math.isclose(float(state["reference_kl_coef"]), args.reference_kl_coef)):
             raise SystemExit("resume with the same --reference-kl-coef setting as the saved state")
+        if int(state.get("max_screen_regressions", 0)) != args.max_screen_regressions:
+            raise SystemExit("resume with the same --max-screen-regressions setting as saved state")
+        if not math.isclose(float(state.get("screen_lr_decay", 0.5)), args.screen_lr_decay):
+            raise SystemExit("resume with the same --screen-lr-decay setting as saved state")
+        if not math.isclose(float(state.get("min_learning_rate", 5e-6)), args.min_learning_rate):
+            raise SystemExit("resume with the same --min-learning-rate setting as saved state")
         model = PPOModel({name: tensor.numpy() for name, tensor in state["model"].items()}).to(device)
         optimizer = torch.optim.Adam(model.parameters(), lr=3e-4)
         optimizer.load_state_dict(state["optimizer"])
@@ -1487,6 +1518,7 @@ def main() -> None:
         opponent_rates = dict(state.get("opponent_rates", {}))
         best_key = tuple(state["best_key"]) if state.get("best_key") is not None else None
         best_episode = int(state.get("best_episode", 0))
+        screen_failures = int(state.get("screen_failures", 0))
     else:
         if run_dir.exists() and any(run_dir.iterdir()):
             raise SystemExit(f"run directory is not empty: {run_dir}. Choose another --run-dir or pass --resume.")
@@ -1518,6 +1550,7 @@ def main() -> None:
             }
         best_key = None
         best_episode = 0
+        screen_failures = 0
         if args.imitation_games:
             expert_pool = [bot for bot in opponents if bot["executable"] != SDK_ROOKIE]
             if args.hybrid and opponent_rates:
@@ -1633,6 +1666,8 @@ def main() -> None:
     score_weights = state.get("score_opponent_weights") or {}
     score_probabilities = [score_weights[name] for name in opponent_names] if score_weights else None
 
+    stop_training = False
+
     def save_state():
         save_training_state(
             run_dir, model, optimizer, episodes_done, opponent_names, opponent_rates,
@@ -1643,6 +1678,10 @@ def main() -> None:
             score_teacher=practice.signature if practice is not None else None,
             reference_model=reference_model, reference_kl_coef=args.reference_kl_coef,
             score_opponent_weights=score_weights,
+            max_screen_regressions=args.max_screen_regressions,
+            screen_lr_decay=args.screen_lr_decay,
+            min_learning_rate=args.min_learning_rate,
+            screen_failures=screen_failures,
         )
 
     if not args.resume:
@@ -1694,6 +1733,7 @@ def main() -> None:
         def screen_checkpoint(candidate, *, incumbent=False):
             nonlocal best_key, best_episode, best_screen, last_screen_episode, reference_score, score_reference
             nonlocal baseline_rows, score_weights, score_probabilities
+            nonlocal model, optimizer, screen_failures, stop_training
             episode = best_episode if incumbent else episodes_done
             if duel_training and episode == 0:
                 candidate = load_weights(run_dir / "release_baseline.npz")
@@ -1760,12 +1800,32 @@ def main() -> None:
                 if drive_rate is not None:
                     print(f"Held-out reload frames: {drive_rate:.1%} chose a safe drive at the reference turn.",
                           flush=True)
-            if incumbent or best_key is None or key > best_key:
+            improved = incumbent or best_key is None or key > best_key
+            if improved:
                 best_key = key
                 best_screen = screen_settings
                 if not incumbent:
                     best_episode = episode
                     save_weights_atomic(run_dir / "best.npz", candidate)
+                    screen_failures = 0
+            elif args.max_screen_regressions and not incumbent:
+                screen_failures += 1
+                best_weights = load_weights(run_dir / "best.npz")
+                if best_weights is None:
+                    raise ValueError("could not reload best.npz after a rejected screen")
+                model.load_state_dict(PPOModel(best_weights).state_dict())
+                previous_lr = float(optimizer.param_groups[0]["lr"])
+                next_lr = min(previous_lr, max(args.min_learning_rate, previous_lr * args.screen_lr_decay))
+                optimizer = torch.optim.Adam(model.parameters(), lr=next_lr)
+                print(
+                    f"Screen rejected at game {episode:,}; restored checkpoint {best_episode:,}, "
+                    f"reset Adam, learning_rate={next_lr:g}, "
+                    f"consecutive_rejections={screen_failures}/{args.max_screen_regressions}.",
+                    flush=True,
+                )
+                if screen_failures >= args.max_screen_regressions:
+                    stop_training = True
+                    print("Stopping PPO early after consecutive rejected screens; retaining best.npz.", flush=True)
             if episode == episodes_done:
                 last_screen_episode = episode
             save_state()
@@ -1781,7 +1841,7 @@ def main() -> None:
                 screen_checkpoint(model_weights(model))
         if args.win_rate_objective:
             below_50, below_90 = win_rate_pools(opponents, opponent_rates)
-        while episodes_done < args.episodes and time.perf_counter() < deadline:
+        while episodes_done < args.episodes and time.perf_counter() < deadline and not stop_training:
             count = min(args.batch_games, args.episodes - episodes_done)
             snapshot = model_weights(model)
             sample_rng = np.random.default_rng(rollout_seed + episodes_done * 31 + 5)
