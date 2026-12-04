@@ -7,5 +7,3 @@
 - [训练方案与当前训练结果](docs/训练方案与当前进度.md)
 - [上传、人机评测、天梯、状态查询和回放脚本](ladder_bot/ops/README.md)
 - [官方文档归档](docs/reference/official/)
-
-线上账号仅记录在被 Git 忽略的本地文件 [比赛账号](docs/private/比赛账号.md) 中。不要将该文件复制到提交包。

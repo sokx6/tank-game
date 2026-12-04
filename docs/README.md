@@ -21,7 +21,3 @@
 | [permissions.md](reference/official/permissions.md) | 参赛许可与行为规范 |
 | [rules.md](reference/official/rules.md) | 完整比赛规则和计分 |
 | [tutorial.md](reference/official/tutorial.md) | SDK 安装和新手教程 |
-
-## 私有信息
-
-本机账号信息位于 `docs/private/比赛账号.md`。`docs/private/` 已加入 `.gitignore`。该文件仅用于本机登录，不能进入提交 ZIP 或公开仓库。
