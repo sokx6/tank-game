@@ -15,6 +15,8 @@ param(
     [switch]$CheckStandings,
 
     [switch]$EvaluateOnly,
+    [switch]$ArchiveOnly,
+    [switch]$PassThru,
 
     [string]$Entrypoint,
     [string]$Note,
@@ -25,6 +27,17 @@ param(
 
     [ValidateRange(1, 64)]
     [int]$MinTargetRank,
+
+    [ValidateRange(1, 2147483647)]
+    [int]$TargetTeamId,
+
+    [switch]$PreferNewOpponent,
+    [switch]$PreferLeastRecent,
+    [switch]$AvoidRecentOpponents,
+    [switch]$SkipLastOpponent,
+
+    [ValidateRange(0, 100000)]
+    [double]$MinimumEvaluationScore = 0,
 
     [switch]$Route10To5,
 
@@ -51,6 +64,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $serverUrl = 'https://tank.dian.org.cn'
 $projectRoot = Split-Path -Parent $PSScriptRoot
+$MinimumEvaluationScore = [Math]::Max(10200.0, $MinimumEvaluationScore)
 
 if ($Route10To5 -and $StartRank -le $FinalRank) {
     throw "StartRank must be higher than FinalRank for a descending route."
@@ -64,8 +78,9 @@ if ($MinTargetRank -gt 0 -and ($TargetRank -le 0 -or $MinTargetRank -gt $TargetR
 if ([string]::IsNullOrWhiteSpace($ApiLogPath)) {
     $ApiLogPath = Join-Path (Join-Path $projectRoot '.local') 'api.txt'
 }
-if ($EvaluateOnly -and ($CheckStandings -or $ResumeSeriesId -gt 0 -or $Route10To5 -or $TargetRank -gt 0)) {
-    throw 'Use -EvaluateOnly by itself with -PackagePath or -SubmissionId.'
+if (($EvaluateOnly -and $ArchiveOnly) -or (($EvaluateOnly -or $ArchiveOnly) -and
+        ($CheckStandings -or $ResumeSeriesId -gt 0 -or $Route10To5 -or $TargetRank -gt 0))) {
+    throw 'Use one submission mode with -PackagePath or -SubmissionId.'
 }
 if (!$CheckStandings -and $SubmissionId -le 0 -and $ResumeSeriesId -le 0 -and [string]::IsNullOrWhiteSpace($PackagePath)) {
     throw 'Pass -PackagePath to upload a new version or -SubmissionId to reuse an archived version.'
@@ -161,7 +176,7 @@ function Get-OwnRank {
 function Get-ActiveOwnSeries {
     param([object]$State, [int]$TeamId)
     return @($State.series | Where-Object {
-        $_.status -notin @('finished', 'completed', 'cancelled', 'canceled') -and
+        $_.status -notin @('finished', 'completed', 'cancelled', 'canceled', 'void') -and
         ([int]$_.challenger -eq $TeamId -or [int]$_.defender -eq $TeamId)
     })
 }
@@ -170,6 +185,7 @@ function Get-Standings {
     param([int]$TeamId, [object]$State, [object]$Archive)
 
     $team = $State.rankings | Where-Object { [int]$_.team_id -eq $TeamId } | Select-Object -First 1
+    $fifthTeam = $State.rankings | Where-Object { [int]$_.rank -eq 5 } | Select-Object -First 1
     $active = $Archive.submissions | Where-Object { $_.id -eq $Archive.rank_strategy.id } | Select-Object -First 1
     $pending = $Archive.submissions | Where-Object { $_.id -eq $Archive.pending_final_id } | Select-Object -First 1
     $board = Invoke-Api -Path '/api/public/competition/qualification'
@@ -200,6 +216,7 @@ function Get-Standings {
         active_version = $active.version
         active_evaluation_status = $active.evaluation.status
         active_evaluation_score = $active.evaluation.score
+        minimum_evaluation_score = $MinimumEvaluationScore
         pending_submission_id = $Archive.pending_final_id
         pending_version = $pending.version
         pending_evaluation_status = $pending.evaluation.status
@@ -207,14 +224,18 @@ function Get-Standings {
         version = $active.version
         evaluation_score = $active.evaluation.score
         ladder_rank = $team.rank
+        ladder_elo = $team.rating
+        fifth_ladder_elo = $fifthTeam.rating
         effective_ladder_rank = $row.effective_ladder_rank
         total_rank = $row.rank
         total_score = $row.total
         fifth_total_score = $fifth.total
         historical_high = $board.historical_high
         challenge_cooldown_seconds = Get-Number $State.cooldown_remaining
+        challenge_quota_remaining = if ($State.challenge_quota) { $State.challenge_quota.limit - $State.challenge_quota.used }
+        evaluation_quota_remaining = $Archive.evaluation_quota.remaining
         active_series = $activeSeries
-        goal_met = [bool]($confirmed -and $team.rank -le 5 -and $row.rank -le 5 -and $active.evaluation.score -ge 10000)
+        goal_met = [bool]($confirmed -and $team.rank -le 5 -and $row.rank -le 5 -and $active.evaluation.score -ge $MinimumEvaluationScore)
     }
 }
 
@@ -419,7 +440,7 @@ function Invoke-LadderSeries {
             -PollSeconds $PollSeconds
 
         $active = Get-ActiveOwnSeries -State $state -TeamId $TeamId
-        $canActivate = $state.can_activate_while_defending -and [int]$state.pending_strategy.id -eq $SubmissionId -and
+        $canActivate = !$state.elo -and $state.can_activate_while_defending -and [int]$state.pending_strategy.id -eq $SubmissionId -and
             !@($active | Where-Object { [int]$_.challenger -eq $TeamId }).Count
         if ($active.Count -gt 0 -and !$canActivate) {
             if (!@($active | Where-Object { [int]$_.challenger -eq $TeamId }).Count -and (Get-Date) -lt $opponentDeadline) {
@@ -433,31 +454,70 @@ function Invoke-LadderSeries {
         }
 
         $rankBefore = Get-OwnRank -State $state -TeamId $TeamId
-        if ($DesiredRank -gt 0 -and $rankBefore -le $DesiredRank) {
-            throw "Team $TeamId is rank $rankBefore, already at or above requested target rank $DesiredRank."
+        $quota = $state.challenge_quota
+        if ($null -ne $quota.limit -and [int]$quota.used -ge [int]$quota.limit) {
+            throw "Daily ladder quota exhausted ($($quota.used)/$($quota.limit))."
+        }
+        $exhaustedPairs = @()
+        if ($null -ne $quota.pair_limit -and $null -ne $quota.pairs) {
+            $exhaustedPairs = @($quota.pairs.PSObject.Properties |
+                Where-Object { [int]$_.Value -ge [int]$quota.pair_limit } |
+                ForEach-Object { [int]$_.Name })
+        }
+        $firstEligibleRank = if ($MinTargetRank -gt 0) { $MinTargetRank } else { $DesiredRank }
+        if ($DesiredRank -gt 0 -and $rankBefore -le $firstEligibleRank) {
+            throw "Team $TeamId is rank $rankBefore, with no higher opponent in ranks $firstEligibleRank to $DesiredRank."
         }
 
         $readyIds = @($state.ready_teams | ForEach-Object { [int]$_ })
         $lockedIds = @($state.locked_teams | ForEach-Object { [int]$_ })
-        $firstEligibleRank = if ($MinTargetRank -gt 0) { $MinTargetRank } else { $DesiredRank }
         $previousOpponent = 0
-        if ($firstEligibleRank -lt $DesiredRank) {
-            $last = $state.series | Where-Object {
-                [int]$_.challenger -eq $TeamId -and $_.status -in @('finished','completed')
-            } | Sort-Object id -Descending | Select-Object -First 1
-            if ($last) { $previousOpponent = [int]$last.defender }
+        $recentCounts = @{}
+        $lastGame = @{}
+        if ($PreferLeastRecent) {
+            foreach ($past in $state.series) {
+                if ($past.status -notin @('finished','completed') -or $TeamId -notin @($past.challenger,$past.defender)) { continue }
+                $other = if ([int]$past.challenger -eq $TeamId) { [int]$past.defender } else { [int]$past.challenger }
+                $lastGame[$other] = [Math]::Max([double]$lastGame[$other], [double]$past.ended_at)
+            }
         }
-        $candidate = $state.rankings |
+        if ($firstEligibleRank -lt $DesiredRank -or $AvoidRecentOpponents -or $SkipLastOpponent) {
+            $recent = @($state.series | Where-Object {
+                ($_.status -in @('finished','completed')) -and
+                ([int]$_.challenger -eq $TeamId -or ($AvoidRecentOpponents -and [int]$_.defender -eq $TeamId))
+            } | Sort-Object id -Descending | Select-Object -First 12)
+            if ($recent.Count -and !$AvoidRecentOpponents -and !$PreferLeastRecent) { $previousOpponent = [int]$recent[0].defender }
+            if ($PreferNewOpponent -or $AvoidRecentOpponents) {
+                foreach ($past in $recent) {
+                    $opponentId = if ([int]$past.challenger -eq $TeamId) { [int]$past.defender } else { [int]$past.challenger }
+                    $recentCounts[$opponentId] = 1 + [int]$recentCounts[$opponentId]
+                }
+            }
+        }
+        $eligible = @($state.rankings |
             Where-Object {
-                [int]$_.rank -lt $rankBefore -and
+                [int]$_.team_id -ne $TeamId -and [int]$_.rank -lt $rankBefore -and
+                ($TargetTeamId -le 0 -or [int]$_.team_id -eq $TargetTeamId) -and
                 ($DesiredRank -le 0 -or ([int]$_.rank -ge $firstEligibleRank -and [int]$_.rank -le $DesiredRank)) -and
                 [int]$_.team_id -ne $previousOpponent -and
+                (!$AvoidRecentOpponents -or !$recentCounts.ContainsKey([int]$_.team_id)) -and
                 $readyIds -contains [int]$_.team_id -and
+                $exhaustedPairs -notcontains [int]$_.team_id
+            })
+        if ($PreferLeastRecent -and $eligible.Count -gt 0) {
+            $oldest = ($eligible | ForEach-Object { [double]$lastGame[[int]$_.team_id] } |
+                Measure-Object -Minimum).Minimum
+            $eligible = @($eligible | Where-Object { [double]$lastGame[[int]$_.team_id] -eq $oldest })
+        }
+        $candidate = $eligible |
+            Where-Object {
                 $lockedIds -notcontains [int]$_.team_id -and
                 ($firstEligibleRank -eq $DesiredRank -or (Get-OpponentCooldownSeconds -State $state -TeamId ([int]$_.team_id)) -le 0.1) -and
                 -not $attemptedTeamIds.Contains([int]$_.team_id)
             } |
-            Sort-Object rank -Descending |
+            Sort-Object @{ Expression = { [double]$lastGame[[int]$_.team_id] } },
+                        @{ Expression = { [int]$recentCounts[[int]$_.team_id] } },
+                        @{ Expression = { [int]$_.rank }; Descending = $true } |
             Select-Object -First 1
 
         if (-not $candidate) {
@@ -467,6 +527,8 @@ function Invoke-LadderSeries {
             }
             $waitingFor = if ($firstEligibleRank -lt $DesiredRank) { "opponent in ranks $firstEligibleRank to $DesiredRank" }
                           elseif ($DesiredRank -gt 0) { "rank $DesiredRank" } else { 'a higher-ranked opponent' }
+            if ($AvoidRecentOpponents) { $waitingFor = "$waitingFor outside the last 12 completed series" }
+            elseif ($SkipLastOpponent) { $waitingFor = "$waitingFor other than the last team challenged" }
             Write-Host "No available $waitingFor. Retrying in $PollSeconds seconds."
             $attemptedTeamIds.Clear()
             Start-Sleep -Seconds $PollSeconds
@@ -496,13 +558,27 @@ function Invoke-LadderSeries {
         if ([int]$activeVersion.id -ne $SubmissionId) {
             throw "Submission $SubmissionId is no longer the selected version for the next challenge."
         }
+        if ($state.elo) {
+            $picker = Join-Path $PSScriptRoot 'ops/ladder/rank_opponents.py'
+            $python = Join-Path $projectRoot '.venv/Scripts/python.exe'
+            $projectionJson = & $python -X utf8 $picker --check-team $candidateId --api-log $apiLog --candidate-score $submission.evaluation.score
+            if ($LASTEXITCODE -ne 0) { throw 'Unable to project the overall rank before queuing the challenge.' }
+            $projection = $projectionJson | ConvertFrom-Json
+            if (!$projection.opponent_rank -or !$projection.own_rank -or $projection.opponent_rank -ge $projection.own_rank) {
+                throw "Opponent is no longer ranked above us. Our rank: $($projection.own_rank), opponent: $($projection.opponent_rank)."
+            }
+            if (!$projection.loss_total_rank -or $projection.loss_total_rank -gt 30) {
+                throw "Holding this challenge: a loss projects to overall rank $($projection.loss_total_rank)."
+            }
+            Write-Host "Projected overall rank after a loss: $($projection.loss_total_rank), score $($projection.loss_total_score)."
+        }
         $challengeResponse = Invoke-Api `
             -Path '/api/rank-challenge' `
             -Method POST `
             -Body @{ defender = $candidateId } `
             -ReturnConflict
         if ($challengeResponse.http_status -eq 409) {
-            Write-Host "Rank $($candidate.rank) team $candidateId is busy (409)."
+            Write-Host "Challenge for rank $($candidate.rank) team $candidateId was declined (409): $($challengeResponse.error)"
             if ($DesiredRank -gt 0) {
                 Start-Sleep -Seconds $PollSeconds
             }
@@ -559,7 +635,7 @@ function Invoke-LadderSeries {
 function Wait-LadderSeries {
     param($Report, [string]$ResultPath, [int]$TeamId, [string]$ReplayDirectory, [hashtable]$Context)
     $seriesId = [int]$Report.series_id
-    $rankBefore = [int]$Report.rank_before
+    $rankBefore = $Report.rank_before
     $defender = $Report.opponent
     $challengeDeadline = (Get-Date).AddSeconds($ChallengeTimeoutSeconds)
     $finalState = $null
@@ -575,12 +651,16 @@ function Wait-LadderSeries {
         $report.status = [string]$series.status
         $report.series = $series
         Save-Json -Value $report -Path $resultPath
+        if ($series.status -in @('void', 'cancelled', 'canceled')) {
+            throw [System.OperationCanceledException]::new(
+                "Series $seriesId ended ($($series.status)). $($series.note) Receipt: $resultPath")
+        }
         $score = Get-SeriesOutcome -Series $series -TeamId $TeamId
         Write-Host ("Series {0}: {1}-{2} draws {3}, damage {4}:{5}, {6}" -f `
             $seriesId, $score.challenger_wins, $score.defender_wins, $series.draws, `
             $score.challenger_damage, $score.defender_damage, $series.status)
 
-        if ($series.status -in @('finished', 'completed', 'cancelled', 'canceled')) {
+        if ($series.status -in @('finished', 'completed')) {
             break
         }
         Start-Sleep -Seconds $PollSeconds
@@ -590,10 +670,16 @@ function Wait-LadderSeries {
     }
 
     $score = Get-SeriesOutcome -Series $series -TeamId $TeamId
-    $rankAfter = Get-OwnRank -State $finalState -TeamId $TeamId
+    $rankAfter = if ($report.mode -ne 'observed' -or $report.rank_when_running) {
+        Get-OwnRank -State $finalState -TeamId $TeamId
+    }
     $rankMove = @($finalState.rank_moves |
         Where-Object { [int]$_.series_id -eq $seriesId -and [int]$_.team_id -eq $TeamId }) | Select-Object -First 1
     if ($rankMove.current_rank) {
+        if ($null -eq $rankBefore) {
+            $rankBefore = $rankMove.previous_rank
+            $report.rank_before = $rankBefore
+        }
         $rankAfter = [int]$rankMove.current_rank
     } elseif ($report.rank_after) {
         $rankAfter = [int]$report.rank_after
@@ -612,6 +698,13 @@ function Wait-LadderSeries {
     $report.outcome = $score.outcome
     $report.deciding_rule = $score.deciding_rule
     $report.rank_move = $rankMove
+    if ($null -ne $series.elo_delta) {
+        $report.elo_delta = if ([int]$series.challenger -eq $TeamId) {
+            [double]$series.elo_delta
+        } else {
+            -[double]$series.elo_delta
+        }
+    }
     Save-Json -Value $report -Path $resultPath
 
     $archive = Invoke-Api -Path '/api/team/submissions'
@@ -628,6 +721,9 @@ function Wait-LadderSeries {
         $seriesId, $score.challenger_wins, $score.defender_wins, `
         $score.challenger_damage, $score.defender_damage, $score.outcome, $score.deciding_rule, `
         $rankBefore, $rankAfter)
+    if ($null -ne $report.elo_delta) {
+        Write-Host ("Team Elo change: {0:+0.00;-0.00;0.00}." -f $report.elo_delta)
+    }
     Write-Host "Result: $resultPath"
     $report.replay_files = Save-SeriesReplays -Series $series -ReplayDirectory $ReplayDirectory
     Save-Json -Value $report -Path $resultPath
@@ -661,8 +757,34 @@ if ($CheckStandings) {
 }
 if ($ResumeSeriesId -gt 0) {
     $resultPath = Join-Path $resultsDirectory "series_$ResumeSeriesId.json"
-    $report = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json -AsHashtable
     $teamId = [int](Invoke-Api -Path '/api/me').user.id
+    if (Test-Path -LiteralPath $resultPath) {
+        $report = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json -AsHashtable
+    } else {
+        $state = Invoke-Api -Path '/api/rank-challenge'
+        $series = $state.series | Where-Object {
+            $_.id -eq $ResumeSeriesId -and $teamId -in @($_.challenger, $_.defender)
+        } | Select-Object -First 1
+        if (-not $series) { throw "Series $ResumeSeriesId is absent from this team's online history." }
+        $opponentId = if ($series.challenger -eq $teamId) { $series.defender } else { $series.challenger }
+        $opponentName = if ($series.challenger -eq $teamId) { $series.defender_name } else { $series.challenger_name }
+        $running = $series.status -in @('queued', 'running')
+        # A finished series alone does not identify the strategy active when it was played.
+        $strategy = if ($running -and -not $series.activation) { $state.strategy }
+        $report = [ordered]@{
+            schema_version = 2
+            ladder_format = 'BO11'
+            series_id = $ResumeSeriesId
+            mode = 'observed'
+            observed_at = [DateTimeOffset]::Now.ToString('o')
+            submission_id = $strategy.id
+            version = $strategy.version
+            rank_before = $null
+            rank_when_running = if ($running) { Get-OwnRank -State $state -TeamId $teamId }
+            opponent = @{ team_id = $opponentId; name = $opponentName }
+        }
+        $null = New-Item -ItemType Directory -Force -Path $replayDirectory
+    }
     $null = Wait-LadderSeries $report $resultPath $teamId $replayDirectory $context
     return
 }
@@ -748,6 +870,10 @@ if ($SubmissionId -gt 0) {
 }
 
 $submissionId = [int]$submission.id
+if ($ArchiveOnly) {
+    if ($PassThru) { $submission }
+    return
+}
 if (-not $submission.evaluation) {
     $evaluationRequest = Invoke-Api -Path "/api/team/submissions/$submissionId/evaluate" -Method POST -ReturnConflict
     if ($evaluationRequest.http_status -eq 409) {
@@ -771,20 +897,42 @@ if (-not $evaluationReady) {
 
 if ($EvaluateOnly) {
     $evaluation = $submission.evaluation
+    $qualified = $evaluation.status -eq 'completed' -and $null -ne $evaluation.score -and
+        [double]$evaluation.score -ge $MinimumEvaluationScore
     $evaluationReport = [ordered]@{
         checked_at = [DateTimeOffset]::Now.ToString('o')
         submission_id = $submissionId
         version = $Version
         evaluation_status = $evaluation.status
         evaluation_score = $evaluation.score
+        minimum_evaluation_score = $MinimumEvaluationScore
+        eligible_for_ladder = $qualified
         evaluation_breakdown = $evaluation.breakdown
         error = $evaluation.error
     }
     $evaluationPath = Join-Path $resultsDirectory "evaluation_$submissionId.json"
     Save-Json -Value $evaluationReport -Path $evaluationPath
     Write-Host ("Human evaluation completed for {0} (submission {1}): {2}." -f $Version, $submissionId, $evaluation.score)
+    $verdict = if ($qualified) { 'qualified' } else { 'ineligible' }
+    Write-Host "Ladder eligibility: $verdict (minimum official score $MinimumEvaluationScore)."
     Write-Host "Evaluation result: $evaluationPath"
+    $tierPath = Join-Path $resultsDirectory "evaluation_${submissionId}_tiers.json"
+    try {
+        $summary = Invoke-Api -Path "/api/team/submissions/$submissionId/evaluation-summary"
+        Save-Json -Value $summary -Path $tierPath
+        foreach ($tier in $summary.tiers) {
+            Write-Host ("  {0}: {1} points, {2}W/{3}D/{4}L, hit rate {5}%." -f
+                $tier.tier, $tier.total, $tier.wins, $tier.draws, $tier.losses, $tier.hit_rate)
+        }
+    } catch {
+        Write-Warning "Couldn't retrieve evaluation tiers for submission $submissionId. $($_.Exception.Message)"
+    }
     return
+}
+
+if ($submission.evaluation.status -ne 'completed' -or $null -eq $submission.evaluation.score -or
+    [double]$submission.evaluation.score -lt $MinimumEvaluationScore) {
+    throw "Submission $submissionId scored $($submission.evaluation.score). Required score: $MinimumEvaluationScore."
 }
 
 $me = Invoke-Api -Path '/api/me'
@@ -805,8 +953,8 @@ if ($initialActive.Count -gt 0 -and (!$initialState.can_activate_while_defending
     throw "Team $teamId already has an active rank challenge: $activeIds."
 }
 
-$needsSelect = [int]$submissionState.rank_strategy.id -ne $submissionId -and
-    [int]$submissionState.pending_final_id -ne $submissionId
+$nextSubmission = if ($submissionState.pending_final_id) { $submissionState.pending_final_id } else { $submissionState.rank_strategy.id }
+$needsSelect = [int]$nextSubmission -ne $submissionId
 if ($needsSelect) {
     $selection = if ($submissionState.qualification) { 'final' } else { 'select' }
     $null = Invoke-Api -Path "/api/team/submissions/$submissionId/$selection" -Method POST
@@ -818,7 +966,11 @@ while ($true) {
     $submissionState = Invoke-Api -Path '/api/team/submissions'
     $strategy = $submissionState.rank_strategy
     if ([int]$submissionState.pending_final_id -eq $submissionId) {
-        Write-Host "Pending submission $submissionId will be used for this challenge. A qualifying win activates it for defense."
+        if ($initialState.elo) {
+            Write-Host "Pending submission $submissionId will be used for this challenge. A normally settled series activates it for defense."
+        } else {
+            Write-Host "Pending submission $submissionId will be used for this challenge. A qualifying win activates it for defense."
+        }
         break
     }
     if ($strategy -and [int]$strategy.id -eq $submissionId) {
@@ -910,4 +1062,5 @@ if ($Route10To5) {
         -ResultsDirectory $resultsDirectory `
         -ReplayDirectory $replayDirectory `
         -Context $context
+    if ($PassThru) { $step.report }
 }

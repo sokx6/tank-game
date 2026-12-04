@@ -252,10 +252,67 @@ def center_line_open(a: list[float], b: list[float], game_map: dict[str, Any]) -
     return True
 
 
+def blocked_side(frame, target, sign, game_map, rules):
+    """First obstruction within 0.75 cells perpendicular to the line of sight."""
+    tank, enemy = frame[1+target], frame[2-target]
+    gap = distance(tank, enemy)
+    ux, uy = -(enemy[1]-tank[1])*sign/gap, (enemy[0]-tank[0])*sign/gap
+    radius = rules["radius"]
+    zone = rules["zone"]
+    limit = max(zone_radius(frame[0], rules), math.hypot(tank[0]-zone["x"], tank[1]-zone["y"]))
+    w, h = game_map["width"], game_map["height"]
+    for i in range(1, 7):
+        x, y = tank[0]+i*0.125*ux, tank[1]+i*0.125*uy
+        if math.hypot(x-zone["x"], y-zone["y"]) > limit+0.001:
+            return "zone"
+        if math.hypot(x-enemy[0], y-enemy[1]) < 2*radius:
+            return "tank"
+        for row in range(math.floor(y-radius), math.floor(y+radius)+1):
+            for col in range(math.floor(x-radius), math.floor(x+radius)+1):
+                if 0 <= col < w and 0 <= row < h and game_map["grid"][row*w+col] != "1":
+                    continue
+                near_x, near_y = min(max(x,col),col+1), min(max(y,row),row+1)
+                if math.hypot(x-near_x, y-near_y) < radius:
+                    return "wall"
+    return None
+
+
+def print_terrain(paths: list[Path], team_id: int) -> None:
+    from collections import Counter
+
+    totals, obstructions = Counter(), Counter()
+    for path in paths:
+        data = load(path)
+        sides = [data["match"][key]["id"] for key in ("red", "blue")]
+        ours = sides.index(team_id)
+        frames = {f[0]: f for f in data["frames"]}
+        for t, frame in frames.items():
+            before = frames.get(t-1)
+            if before is None or distance(before[1], before[2]) > 5:
+                continue
+            for event in frame[4]:
+                if event[0] != "fire":
+                    continue
+                shooter = event[1]
+                target = 1-shooter
+                exits = [blocked_side(before, target, sign, data["map"], data["rules"]) for sign in (-1,1)]
+                who = "team" if target == ours else "opponent"
+                blocked = sum(value is not None for value in exits)
+                hit = shot_hit(data, frames, t, shooter, target, event)[0]
+                totals[who, blocked, "shots"] += 1
+                totals[who, blocked, "hits"] += hit
+                obstructions.update((who, value) for value in exits if value)
+    for who in ("team", "opponent"):
+        print(f"{who} under fire within 5 cells: " + ", ".join(
+            f"{n} sides blocked {totals[who,n,'hits']}/{totals[who,n,'shots']} hits/shots" for n in range(3)))
+        print("  blocked sides: " + ", ".join(f"{k}={obstructions[who,k]}" for k in ("wall", "zone", "tank")))
+
+
 def print_close_duel(paths: list[Path], team_id: int) -> None:
     labels = ("<2", "2-2.5", "2.5-3", "3-4")
     # shots, hits, loaded with a clear center line, outside one turn's aim
     totals = [[[0] * 4 for _ in labels] for _ in range(2)]
+    launch_range = [[0, 0, 0] for _ in range(2)]
     for path in paths:
         replay = load(path)
         participants = [replay["match"][side]["id"] for side in ("red", "blue")]
@@ -263,6 +320,7 @@ def print_close_duel(paths: list[Path], team_id: int) -> None:
         frames = {f[0]: f for f in replay["frames"]}
         rules = replay["rules"]
         max_turn = rules["turn_rate"] / rules["tick_hz"]
+        one_tick_reach = rules["muzzle_offset"] + rules["shell_speed"] / rules["tick_hz"] + rules["hit_radius"]
         for frame in frames.values():
             tick = frame[0]
             gap = distance(frame[1], frame[2])
@@ -275,8 +333,14 @@ def print_close_duel(paths: list[Path], team_id: int) -> None:
                 tank, opponent = frame[1 + side], frame[2 - side]
                 for event in frame[4]:
                     if event[:2] == ["fire", side]:
+                        hit, _, _, impact_tick = shot_hit(replay, frames, tick, side, 1-side, event)
                         values[0] += 1
-                        values[1] += shot_hit(replay, frames, tick, side, 1-side, event)[0]
+                        values[1] += hit
+                        if gap <= one_tick_reach:
+                            contact = launch_range[int(side != ours)]
+                            contact[0] += 1
+                            contact[1] += hit
+                            contact[2] += impact_tick == tick
                 if tank[5] > 1 or tick + 1 not in frames or not visible:
                     continue
                 values[2] += 1
@@ -289,6 +353,91 @@ def print_close_duel(paths: list[Path], team_id: int) -> None:
     for label, own, other in zip((*labels, "<3 all"), *totals):
         print(f"{label:8}  {own[1]}/{own[0]:<13}  {other[1]}/{other[0]:<18}  "
               f"{own[3]}/{own[2]:<23}  {other[3]}/{other[2]}")
+    for name, (shots, hits, instant) in zip(("team", "opponent"), launch_range):
+        print(f"within one-tick reach: {name} shots={shots} hits={hits} launch_tick_hits={instant}")
+
+
+def print_shot_timing(paths: list[Path], team_id: int) -> None:
+    """Compare firing phases for the same distance band using confirmed replay events."""
+    bands = ("0-1", "2-5", "6-10", "11-14", "15+", "unseen")
+    totals = [{band: [0, 0, 0] for band in bands} for _ in range(2)]
+    for path in paths:
+        replay = load(path)
+        sides = [replay["match"][name]["id"] for name in ("red", "blue")]
+        own = sides.index(team_id)
+        frames = {frame[0]: frame for frame in replay["frames"]}
+        last_release = [None, None]
+        for tick, frame in frames.items():
+            shots = [event for event in frame[4] if event[0] == "fire"]
+            for event in shots:
+                last_release[event[1]] = tick
+            if not 2.0 <= distance(frame[1], frame[2]) < 4.0:
+                continue
+            for event in shots:
+                shooter = event[1]
+                opponent_tick = last_release[1-shooter]
+                if opponent_tick is None:
+                    band = "unseen"
+                else:
+                    age = tick-opponent_tick
+                    band = bands[sum(age > upper for upper in (1, 5, 10, 14))]
+                hit, _, _, impact = shot_hit(replay, frames, tick, shooter, 1-shooter, event)
+                counts = totals[int(shooter != own)][band]
+                counts[0] += hit
+                counts[1] += 1
+                counts[2] += impact == tick
+    print("2 to <4 cells at release. Phase is ticks since the opponent fired.")
+    print("phase     team hits/shots (instant)    opponent hits/shots (instant)")
+    for band in bands:
+        values = [f"{hits}/{shots} ({instant})" for hits, shots, instant in (side[band] for side in totals)]
+        print(f"{band:8}  {values[0]:27}  {values[1]}")
+
+
+def print_release_motion(paths: list[Path], team_id: int) -> None:
+    """Compare the target's movement on the firing frame at two to three cells."""
+    rows = {}
+    for path in paths:
+        replay = load(path)
+        sides = [replay["match"][color]["id"] for color in ("red", "blue")]
+        ours = sides.index(team_id)
+        frames = {frame[0]: frame for frame in replay["frames"]}
+        for tick, frame in frames.items():
+            if tick - 2 not in frames or tick - 1 not in frames or not 2 <= distance(frame[1], frame[2]) < 3:
+                continue
+            for event in frame[4]:
+                if event[0] != "fire":
+                    continue
+                shooter = event[1]
+                target = 1 - shooter
+                current = frame[1 + target]
+                before = frames[tick - 1][1 + target]
+                earlier = frames[tick - 2][1 + target]
+                origin = frame[1 + shooter]
+                dx, dy = before[0] - origin[0], before[1] - origin[1]
+                length = math.hypot(dx, dy)
+                side_x, side_y = -dy / length, dx / length
+                def lateral(a, b):
+                    return (a[0] - b[0]) * side_x + (a[1] - b[1]) * side_y
+                old_speed, launch_speed = lateral(before, earlier), lateral(current, before)
+                # Positions are rounded to 0.01 cell. Treat small displacements
+                # separately from a change of direction between two moving frames.
+                if min(abs(old_speed), abs(launch_speed)) < 0.06:
+                    motion = "slow or stopped"
+                else:
+                    motion = "reversed" if old_speed * launch_speed < 0 else "continued"
+                hit, _, _, _ = shot_hit(replay, frames, tick, shooter, target, event)
+                count = rows.setdefault((shooter != ours, motion), [0, 0, 0.0])
+                count[0] += hit
+                count[1] += 1
+                count[2] += abs(launch_speed)
+    print("2 to <3 cells at release. Motion is relative to the line of sight before the target moved.")
+    print("target motion     team hits/shots (target cells/tick)    opponent hits/shots (our cells/tick)")
+    for motion in ("reversed", "continued", "slow or stopped"):
+        cells = []
+        for opponent in (False, True):
+            hits, shots, speed = rows.get((opponent, motion), [0, 0, 0.0])
+            cells.append(f"{hits}/{shots} ({speed / shots:.3f})" if shots else "0/0 (n/a)")
+        print(f"{motion:16}  {cells[0]:36}  {cells[1]}")
 
 
 def main() -> None:
@@ -298,7 +447,22 @@ def main() -> None:
     parser.add_argument("--details", action="store_true")
     parser.add_argument("--close-duel", action="store_true",
                         help="Compare both teams at the same range, including lost aiming time")
+    parser.add_argument("--terrain", action="store_true",
+                        help="Compare lateral clearance for both targets just before near-range shots")
+    parser.add_argument("--shot-timing", action="store_true",
+                        help="Compare 2 to <4 cell shots by both sides against the opposing release clock")
+    parser.add_argument("--release-motion", action="store_true",
+                        help="Compare 2 to <3 cell hit rates when the target reverses on the firing frame")
     args = parser.parse_args()
+    if args.release_motion:
+        print_release_motion(args.paths, args.team_id)
+        return
+    if args.shot_timing:
+        print_shot_timing(args.paths, args.team_id)
+        return
+    if args.terrain:
+        print_terrain(args.paths, args.team_id)
+        return
     if args.close_duel:
         print_close_duel(args.paths, args.team_id)
         return

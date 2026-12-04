@@ -44,17 +44,24 @@ def summarize(report: dict, weak_names: set[str]) -> dict:
     }
 
 
+def win_candidate_improves(candidate: dict, baseline: dict) -> bool:
+    return (
+        candidate["average_win_rate"] >= baseline["average_win_rate"]
+        and candidate["own_score"] >= baseline["own_score"]
+        and win_rate_key(candidate, candidate["own_score"]) > win_rate_key(baseline, baseline["own_score"])
+    )
+
+
 def finalize(args: argparse.Namespace) -> None:
     run = args.run_dir.resolve()
     snapshots = run / "self_play"
     state = torch.load(run / "latest.pt", map_location="cpu", weights_only=False)
     win_rate_objective = state.get("win_rate_objective", False)
-    guarded = (run / "release_baseline.npz").is_file()
+    score_guarded = (run / "release_baseline.npz").is_file() and not win_rate_objective
     with (run / "progress.jsonl").open(encoding="utf-8") as stream:
         progress = list(map(json.loads, stream))
-    accepted = {
-        row["episodes"] for row in progress
-        if row.get("type") == "checkpoint_decision" and row.get("accepted")
+    decisions = {
+        row["episodes"]: row for row in progress if row.get("type") == "checkpoint_decision"
     }
     screens = {
         row["episodes"]: row
@@ -62,21 +69,31 @@ def finalize(args: argparse.Namespace) -> None:
         if row.get("phase") == "screen"
         and 0 < row["episodes"] <= state["episodes_done"]
         and row["maps_per_side"] == state["screen_games"]
-        and (not state.get("paired_fresh_screens") or row["episodes"] in accepted)
+        and (not state.get("paired_fresh_screens") or
+             (row["episodes"] in decisions and (win_rate_objective or decisions[row["episodes"]]["accepted"])))
     }
     def screen_key(row):
         if win_rate_objective:
+            if state.get("paired_fresh_screens"):
+                decision = decisions[row["episodes"]]
+                # Absolute win rates on different map panels are not comparable.
+                return (decision["candidate_key"][0] - decision["incumbent_key"][0],
+                        decision["candidate_key"][2] - decision["incumbent_key"][2])
             return win_rate_key(row, row["own_score"])
         if state.get("paired_fresh_screens"):
             return row["episodes"]
-        if guarded:
+        if score_guarded:
             return -row["component_regression"], row["own_score"]
         return row["own_score"], row["passed_90"]
 
     leaders = sorted(screens.values(), key=screen_key, reverse=True)[:3]
+    if win_rate_objective and state.get("paired_fresh_screens") and state["best_episode"] in screens:
+        incumbent = screens[state["best_episode"]]
+        if incumbent not in leaders:
+            leaders[-1] = incumbent
     if not leaders and not state.get("paired_fresh_screens"):
         raise SystemExit("no trained checkpoints have a screen evaluation")
-    if guarded and leaders:
+    if score_guarded and leaders:
         highest_total = max(screens.values(), key=lambda row: row["own_score"])
         if highest_total not in leaders:
             leaders[-1] = highest_total
@@ -140,14 +157,16 @@ def finalize(args: argparse.Namespace) -> None:
                   f"weak_wins={weak['wins']}/{weak['games']}, weak_first={weak['own_first']}/{weak['games']}.",
                   flush=True)
 
-        if guarded:
+        if score_guarded:
             for label, summary in reports.items():
                 summary["component_regression"] = score_regression(held_out_rows[label], held_out_rows["start"])
             selected = max(["start", *reports], key=lambda label: (
                 -reports[label]["component_regression"], reports[label]["own_score"],
             ))
         elif win_rate_objective:
-            selected = max(reports, key=lambda label: win_rate_key(reports[label], reports[label]["own_score"]))
+            eligible = ["start", *(label for label, result in reports.items()
+                                   if win_candidate_improves(result, reports["start"]))]
+            selected = max(eligible, key=lambda label: win_rate_key(reports[label], reports[label]["own_score"]))
         else:
             selected = max(reports, key=lambda label: (
                 reports[label]["own_score"], reports[label]["passed_90"], reports[label]["wins"],
@@ -159,7 +178,9 @@ def finalize(args: argparse.Namespace) -> None:
             verification_reports = {}
             fresh_rows = {}
             to_verify = {"start", selected}
-            if guarded:
+            if win_rate_objective:
+                to_verify.update(eligible)
+            elif score_guarded:
                 to_verify.update(label for label, result in reports.items()
                                  if result["own_score"] > reports["start"]["own_score"]
                                  and result["component_regression"] == 0)
@@ -172,7 +193,12 @@ def finalize(args: argparse.Namespace) -> None:
                 fresh_rows[label] = report["results"]
                 verification_reports[label] = summarize(report, weak_names)
             proposed = selected
-            if guarded:
+            if win_rate_objective:
+                verified = [label for label in eligible if label == "start" or win_candidate_improves(
+                    verification_reports[label], verification_reports["start"]
+                )]
+                selected = max(verified, key=lambda label: win_rate_key(reports[label], reports[label]["own_score"]))
+            elif score_guarded:
                 # Replicate improvements on fresh maps. If the first finalist
                 # fails, consider the other trained finalists on the same evidence.
                 eligible = ["start"]

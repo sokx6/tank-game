@@ -10,6 +10,7 @@ param(
     [string]$ApiLogPath,
 
     [switch]$Force,
+    [switch]$ArchiveOnly,
 
     [ValidateRange(1, 60)]
     [int]$PollSeconds = 10,
@@ -43,7 +44,8 @@ $PackagePath = (Resolve-Path -LiteralPath $PackagePath).Path
 $submissionArguments = @{
     PackagePath = $PackagePath
     Version = $Version
-    EvaluateOnly = $true
+    EvaluateOnly = !$ArchiveOnly
+    ArchiveOnly = $ArchiveOnly
     PollSeconds = $PollSeconds
     StrategyTimeoutSeconds = $TimeoutSeconds
 }

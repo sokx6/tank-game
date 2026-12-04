@@ -184,10 +184,12 @@ def init_weights(seed: int = 0) -> dict[str, np.ndarray]:
     }
 
 
-def forward_numpy(observation: np.ndarray, weights: dict[str, np.ndarray]):
+def forward_numpy(observation: np.ndarray, weights: dict[str, np.ndarray], *, temperature: float = 1.0):
     hidden = np.tanh(observation @ weights["w1"] + weights["b1"])
     hidden = np.tanh(hidden @ weights["w2"] + weights["b2"])
     output = hidden @ weights["actor"] + weights["actor_b"]
+    if temperature != 1.0:
+        output = output / temperature
     forward_end = len(FORWARD_VALUES)
     turn_end = forward_end + len(TURN_VALUES)
     forward_logits = output[:forward_end]

@@ -40,7 +40,7 @@ def cross(a: tuple[float, float], b: tuple[float, float]) -> float:
     return a[0] * b[1] - a[1] * b[0]
 
 
-def extract_game(replay: dict, team_id: int) -> tuple[np.ndarray, np.ndarray, int] | None:
+def extract_game(replay: dict, team_id: int, target_id: int | None = None) -> tuple[np.ndarray, np.ndarray, int] | None:
     match = replay["match"]
     if (match.get("kind") != "ladder" or
             replay["rules"].get("version") != TEAM_RULE_VERSION or
@@ -49,10 +49,18 @@ def extract_game(replay: dict, team_id: int) -> tuple[np.ndarray, np.ndarray, in
 
     sides = [int(match[color]["id"]) if match[color].get("id") is not None else None
              for color in ("red", "blue")]
-    if team_id not in sides:
+    capture = replay.get("watch_capture", {})
+    ranked_at_start = capture.get("ranked_at_start", [])
+    if target_id is None and ranked_at_start:
+        target_id = int(min(ranked_at_start, key=lambda row: int(row["rank"]))["team_id"])
+    if target_id is not None:
+        if target_id not in sides:
+            return None
+        side = 1 - sides.index(target_id)
+    elif team_id in sides:
+        side = sides.index(team_id)
+    else:
         return None
-
-    side = sides.index(team_id)
     frames = replay["frames"]
     width = int(replay["map"]["width"])
     height = int(replay["map"]["height"])
@@ -61,12 +69,16 @@ def extract_game(replay: dict, team_id: int) -> tuple[np.ndarray, np.ndarray, in
     targets: list[list[float]] = []
     enemy_shot_frame = -100
     self_shot_frame = -100
-
     for index in range(len(frames)):
         frame = frames[index]
         tick = int(frame[0])
         me = frame[1 + side]
         enemy = frame[2 - side]
+        # After a gap allow the shot-history features (up to 20 ticks) to warm
+        # up on observed frames instead of guessing the time of a missed shot.
+        if index == 0 or frames[index - 1][0] != tick - 1:
+            history_ready = tick + 20 if tick > 0 else tick
+            enemy_shot_frame = self_shot_frame = -100
         enemy_angle = -float(enemy[2])
         axis = unit(enemy_angle)
         own_angle = -float(me[2])
@@ -78,24 +90,22 @@ def extract_game(replay: dict, team_id: int) -> tuple[np.ndarray, np.ndarray, in
         sign = 1.0 if cross(axis, view) >= 0 else -1.0
 
         for shell in frame[3]:
-            if int(shell[4]) != side:
+            if int(shell[4]) != 1 - side:
                 continue
             direction = (float(shell[2]), float(shell[3]))
             from_enemy = (float(shell[0]) - float(enemy[0]),
                           float(shell[1]) - float(enemy[1]))
-            along = dot(from_enemy, axis)
+            along = dot(from_enemy, direction)
             if (abs(along - 1.7) < 0.025 and
-                    abs(cross(from_enemy, axis)) < 0.025):
+                    abs(cross(from_enemy, direction)) < 0.025):
                 enemy_shot_frame = tick
                 break
 
         if index > 0 and frames[index - 1][0] == tick - 1:
             previous_me = frames[index - 1][1 + side]
             previous_enemy = frames[index - 1][2 - side]
-            gap_to_enemy = math.hypot(float(enemy[0]) - float(me[0]),
-                                      float(enemy[1]) - float(me[1]))
             took_damage = float(previous_me[3]) - float(me[3]) > 5.0
-            if took_damage and gap_to_enemy < 4.0 and tick - enemy_shot_frame >= 15 and gap_to_enemy < 3.0:
+            if took_damage and tick - enemy_shot_frame >= 15 and gap < 3.0:
                 enemy_shot_frame = tick
 
         if float(me[5]) / 10.0 > 1.4:
@@ -103,7 +113,7 @@ def extract_game(replay: dict, team_id: int) -> tuple[np.ndarray, np.ndarray, in
 
         if not (float(me[4]) and float(enemy[4]) and 0.001 <= gap < 10.0):
             continue
-        if index == 0 or frames[index - 1][0] != tick - 1:
+        if index == 0 or tick < history_ready or frames[index - 1][0] != tick - 1:
             continue
 
         previous_me = frames[index - 1][1 + side]
@@ -223,6 +233,8 @@ def predict_old(x: np.ndarray, forest) -> np.ndarray:
         pending = [(root, indices)]
         while pending:
             node_index, sample_indices = pending.pop()
+            if not sample_indices.size:
+                continue
             feature, left, right, threshold = nodes[node_index]
             if feature < 0:
                 predictions[sample_indices] += leaves[left]
@@ -277,12 +289,20 @@ def export(model, path: Path) -> tuple[int, int]:
         roots.append(start)
         for index, feature in enumerate(tree.feature):
             if feature >= 0:
+                # With float32 inputs, the largest float32 <= the fitted double
+                # threshold makes the same split as scikit-learn.
+                threshold = np.float32(tree.threshold[index])
+                if float(threshold) > tree.threshold[index]:
+                    threshold = np.nextafter(threshold, np.float32(-np.inf))
                 nodes.append(
                     f"{{{int(feature)},{start + int(tree.children_left[index])},"
-                    f"{start + int(tree.children_right[index])},{tree.threshold[index]:.7g}}}"
+                    f"{start + int(tree.children_right[index])},{threshold:.9g}}}"
                 )
             else:
-                leaves.append("{" + ",".join(f"{value:.7g}" for value in tree.value[index, 0]) + "}")
+                values = tree.value[index, :, 0]
+                if len(values) != 8:
+                    raise ValueError(f"Expected four two-dimensional forecasts, got {len(values)} values")
+                leaves.append("{" + ",".join(f"{value:.9g}" for value in values) + "}")
                 nodes.append(f"{{-1,{len(leaves) - 1},0,0}}")
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -299,35 +319,51 @@ def export(model, path: Path) -> tuple[int, int]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--replays", type=Path, required=True)
+    parser.add_argument("--replays", type=Path, nargs="+", required=True)
     parser.add_argument("--team-id", type=int, required=True)
     parser.add_argument("--baseline", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--jobs", type=int, default=2)
     args = parser.parse_args()
 
-    replay_paths = sorted(args.replays.glob("*.json.gz"))
+    replay_paths = sorted({path for directory in args.replays for path in directory.glob("*.json.gz")})
     feature_chunks = []
     target_chunks = []
     opponent_chunks = []
+    series_chunks = []
     game_count = 0
+    live_games = live_rows = 0
     rule_counts = collections.Counter()
     for replay_path in replay_paths:
         replay = load(replay_path)
         rule_counts[replay["rules"].get("version", "unknown")] += 1
-        extracted = extract_game(replay, args.team_id)
-        if extracted is None:
-            continue
-        features, targets, opponent = extracted
-        feature_chunks.append(features)
-        target_chunks.append(targets)
-        opponent_chunks.append(np.full(len(features), opponent, dtype=np.int32))
-        game_count += 1
+        ranked = replay.get("watch_capture", {}).get("ranked_at_start", [])
+        targets_to_follow = sorted({int(row["team_id"]) for row in ranked}) or [None]
+        match = replay["match"]
+        series_id = int(match.get("series") or -int(match["id"]))
+        used = False
+        for target_id in targets_to_follow:
+            extracted = extract_game(replay, args.team_id, target_id)
+            if extracted is None:
+                continue
+            features, targets, opponent = extracted
+            feature_chunks.append(features)
+            target_chunks.append(targets)
+            opponent_chunks.append(np.full(len(features), opponent, dtype=np.int32))
+            series_chunks.append(np.full(len(features), series_id, dtype=np.int64))
+            if ranked:
+                live_rows += len(features)
+            used = True
+        if used:
+            game_count += 1
+            live_games += bool(ranked)
 
     if not feature_chunks:
         raise RuntimeError(f"No {TEAM_RULE_VERSION} ladder samples found for team {args.team_id}")
     x = np.concatenate(feature_chunks)
     y = np.concatenate(target_chunks)
     groups = np.concatenate(opponent_chunks)
+    series = np.concatenate(series_chunks)
     gap = x[:, 0]
     unique_opponents = np.unique(groups)
     if len(unique_opponents) < FOLDS:
@@ -335,6 +371,7 @@ def main() -> None:
 
     print(f"Loaded {len(replay_paths):,} replays, {game_count:,} completed {TEAM_RULE_VERSION} ladder games.", flush=True)
     print(f"Training rows={len(x):,}, opponents={len(unique_opponents)}, feature version={x.shape[1]}.", flush=True)
+    print(f"Live capture contribution: {live_games:,} games, {live_rows:,} target states.", flush=True)
     print(f"Replay rule versions found={dict(rule_counts)}.", flush=True)
 
     old_forest = load_old_forest(args.baseline)
@@ -342,6 +379,9 @@ def main() -> None:
     opponent_counts = collections.Counter(groups.tolist())
     splitter = GroupKFold(n_splits=FOLDS)
     for fold, (train_indices, test_indices) in enumerate(splitter.split(x, y, groups), 1):
+        # Both perspectives from a live series must stay out of the training
+        # fold when either perspective from that series is in the test set.
+        train_indices = train_indices[~np.isin(series[train_indices], np.unique(series[test_indices]))]
         train_groups = groups[train_indices]
         train_counts = collections.Counter(train_groups.tolist())
         weights = np.asarray([1.0 / math.sqrt(train_counts[int(group)]) for group in train_groups],
@@ -351,7 +391,7 @@ def main() -> None:
             max_depth=TREE_DEPTH,
             min_samples_leaf=MIN_LEAF,
             max_features=0.85,
-            n_jobs=2,
+            n_jobs=max(1, args.jobs),
             random_state=20261203 + fold,
         )
         model.fit(x[train_indices], y[train_indices], sample_weight=weights)
@@ -365,15 +405,21 @@ def main() -> None:
     report_scores("Existing MotionForecast.h", old_scores, len(x))
     report_scores("Ladder-trained candidate, five-fold opponent holdout", new_scores, len(x))
 
-    counts, leaf_count = export(ExtraTreesRegressor(
+    model = ExtraTreesRegressor(
         n_estimators=TREE_COUNT,
         max_depth=TREE_DEPTH,
         min_samples_leaf=MIN_LEAF,
         max_features=0.85,
-        n_jobs=2,
+        n_jobs=max(1, args.jobs),
         random_state=20261203,
     ).fit(x, y, sample_weight=np.asarray(
-        [1.0 / math.sqrt(opponent_counts[int(group)]) for group in groups], dtype=np.float32)), args.output)
+        [1.0 / math.sqrt(opponent_counts[int(group)]) for group in groups], dtype=np.float32))
+    temporary = args.output.with_suffix(args.output.suffix + ".tmp")
+    counts, leaf_count = export(model, temporary)
+    check = x[np.linspace(0, len(x) - 1, min(512, len(x)), dtype=int)]
+    np.testing.assert_allclose(predict_old(check, load_old_forest(temporary)), model.predict(check),
+                               rtol=1e-5, atol=1e-6)
+    temporary.replace(args.output)
     print(f"Exported {TREE_COUNT} trees, {counts:,} nodes, {leaf_count:,} leaves to {args.output}.", flush=True)
 
 

@@ -6,9 +6,14 @@ import argparse
 import json
 import math
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
+competition_sdk = Path(__file__).resolve().parents[1] / ".local" / "seedcup-0.4.5-py3-none-any.whl"
+if competition_sdk.is_file():
+    sys.path.insert(0, str(competition_sdk))
+from seedcup.game import engine
 from seedcup.game.engine import Game
 from seedcup.game.maps import GameMap
 
@@ -36,6 +41,16 @@ def firing_pose(
     angle = math.radians(own[2] + action["turn"] * rules["turn_rate"] / tick_hz)
     advance = action["forward"] * rules["speed"] / tick_hz
     nx, ny = x + advance * math.cos(angle), y + advance * math.sin(angle)
+    if rules.get("version", "").startswith("2.7") and hasattr(engine, "segment_distance_sq"):
+        for px, py in ((nx, ny), (nx, y), (x, ny)):
+            if not game._free(px, py, start=(x, y)):
+                continue
+            if enemy[4] and engine.segment_distance_sq(
+                x - enemy[0], y - enemy[1], px - next_enemy[0], py - next_enemy[1], 0, 0
+            ) < (2 * rules["radius"]) ** 2 - engine.WALL_EPS:
+                break
+            return px, py, angle
+        return x, y, angle
     other = game.tanks[1]
     other.x, other.y, other.alive = enemy[0], enemy[1], bool(enemy[4])
     for px, py in ((nx, ny), (nx, y), (x, ny)):
@@ -56,6 +71,9 @@ def hypothetical_hit(
 ) -> tuple[bool, float]:
     x, y, angle = pose
     direction = [math.cos(angle), math.sin(angle)]
+    continuous = rules.get("version", "").startswith("2.7") and hasattr(engine, "wall_contact")
+    if continuous and engine.wall_contact(game_map, x, y, *direction, rules["muzzle_offset"]) is not None:
+        return False, float("inf")
     x += rules["muzzle_offset"] * direction[0]
     y += rules["muzzle_offset"] * direction[1]
     step = rules["shell_speed"] / rules["tick_hz"] / SUBSTEPS
@@ -67,6 +85,22 @@ def hypothetical_hit(
         target = target_frame[1 + enemy_side]
         if not target[4] and not any(event[0] == "hit" and event[1] == enemy_side for event in target_frame[4]):
             break
+        if continuous:
+            travel = step * SUBSTEPS
+            wall = engine.wall_contact(game_map, x, y, *direction, travel)
+            end = travel if wall is None else wall
+            projection = (target[0] - x) * direction[0] + (target[1] - y) * direction[1]
+            along = max(0.0, min(end, projection))
+            nearest = min(nearest, math.hypot(x + along * direction[0] - target[0],
+                                              y + along * direction[1] - target[1]))
+            hit = engine.ray_circle(x, y, *direction, *target[:2], rules["hit_radius"])
+            if wall is not None and wall <= hit + engine.WALL_EPS:
+                return False, nearest
+            if hit <= travel + engine.WALL_EPS:
+                return True, nearest
+            x += travel * direction[0]
+            y += travel * direction[1]
+            continue
         for _ in range(SUBSTEPS):
             x += step * direction[0]
             y += step * direction[1]
@@ -88,6 +122,8 @@ def evaluate(executable: Path, replay: dict[str, Any], own_side: int, details: b
     zone = rules["zone"]
     start = {
         "type": "match_start",
+        "kind": replay["match"].get("kind"),
+        "opponent": replay["match"][("blue", "red")[own_side]].get("name"),
         "map": {
             "width": replay["map"]["width"],
             "height": replay["map"]["height"],
@@ -173,6 +209,9 @@ def main() -> None:
     aggregate: dict[str, list[int]] = {}
     for path in args.replay:
         replay = load(path)
+        if replay["rules"].get("version", "").startswith("2.7") and not hasattr(engine, "wall_contact"):
+            print(f"{path.name}: legacy projectile approximation (installed SDK lacks 2.7 geometry)",
+                  file=sys.stderr)
         match = replay["match"]
         side = args.side
         if args.team_id is not None:

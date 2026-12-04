@@ -73,7 +73,7 @@ def main():
         policy_path = policy_path.resolve()
         if not policy_path.is_file():
             parser.error(f"找不到模型权重：{policy_path}，请用 --policy 指定 NPZ 文件")
-        from rl_policy import load_weights
+        from league_training.policy import load_weights
 
         if load_weights(policy_path) is None:
             parser.error(f"模型权重无效：{policy_path}")

@@ -20,14 +20,14 @@ def direction(degrees):
     return math.cos(angle), math.sin(angle)
 
 
-def observations(replay, side):
+def observations(replay, side, *, include_index=False):
     frames = replay["frames"]
     grid = replay["map"]["grid"]
     width, height = replay["map"]["width"], replay["map"]["height"]
     rules = replay["rules"]
     centre = rules["zone"]["x"], rules["zone"]["y"]
     last_foe_shot = -100
-    for prev, frame, after in zip(frames, frames[1:], frames[2:]):
+    for index, (prev, frame, after) in enumerate(zip(frames, frames[1:], frames[2:]), 1):
         t = frame[0]
         if prev[0] != t - 1 or after[0] != t + 1:
             continue
@@ -82,7 +82,8 @@ def observations(replay, side):
         def action_bin(speed, rotation):
             drive = 0 if speed < -0.085 else 2 if speed > 0.085 else 1
             return 5 * drive + int(np.clip(round(2 * rotation) + 2, 0, 4))
-        yield features, action_bin(throttle, steer), action_bin(features[5], turn)
+        row = features, action_bin(throttle, steer), action_bin(features[5], turn)
+        yield (*row, index) if include_index else row
 
 
 def fit(x, y, groups, wins):
@@ -121,22 +122,46 @@ def main():
     parser.add_argument("--replays", type=Path, required=True)
     parser.add_argument("--team-id", type=int, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--successful-exchanges", action="store_true",
+                        help="Fit movement in ranked replays to exchanges that dealt more projectile hits than they took.")
     args = parser.parse_args()
     rows, labels, persistence, groups, weights = [], [], [], [], []
+    source_games = 0
     for file in sorted(args.replays.glob("*.json.gz")):
         replay = load(file)
         ids = [replay["match"][colour]["id"] for colour in ("red", "blue")]
         if args.team_id not in ids or replay["result"]["reason"] == "forfeit":
             continue
         side = 1 - ids.index(args.team_id)
-        for features, action, previous in observations(replay, side):
+        if args.successful_exchanges and (replay["match"].get("kind") != "ladder" or ids[side] is None):
+            continue
+        source_games += 1
+        if args.successful_exchanges:
+            balance = [0]
+            for frame in replay["frames"]:
+                gain = sum(1 if event[1] != side else -1 for event in frame[4] if event[0] == "hit")
+                balance.append(balance[-1] + gain)
+        for features, action, previous, index in observations(replay, side, include_index=True):
+            weight = 1.35 if replay["result"]["winner"] == side else 1.0
+            if args.successful_exchanges:
+                # The frame at index is already observed when the action is selected.
+                stop = min(len(balance) - 1, index + 18)
+                net_hits = balance[stop] - balance[index + 1]
+                if net_hits <= 0:
+                    continue
+                weight *= min(net_hits, 2)
             rows.append(features)
             labels.append(action)
             persistence.append(previous)
             groups.append(ids[side])
-            weights.append(1.35 if replay["result"]["winner"] == side else 1.0)
+            weights.append(weight)
     x, y, groups, weights = map(np.asarray, (rows, labels, groups, weights))
     previous = np.asarray(persistence)
+    if args.successful_exchanges:
+        print(f"{len(x)} actions from favorable exchanges in {source_games} ranked games, "
+              f"{len(set(groups))} distinct opponents.", flush=True)
+        export(fit(x, y, groups, weights), args.output)
+        return
     predicted = np.zeros_like(y)
     for train, test in GroupKFold(n_splits=5).split(x, y, groups):
         model = fit(x[train], y[train], groups[train], weights[train])

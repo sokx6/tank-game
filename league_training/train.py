@@ -84,10 +84,12 @@ class PPOModel(nn.Module):
         for name, value in weights.items():
             setattr(self, name, nn.Parameter(torch.from_numpy(value.copy())))
 
-    def forward(self, observations: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, observations: torch.Tensor, *, temperature: float = 1.0) -> tuple[torch.Tensor, torch.Tensor]:
         hidden = torch.tanh(observations @ self.w1 + self.b1)
         hidden = torch.tanh(hidden @ self.w2 + self.b2)
         output = hidden @ self.actor + self.actor_b
+        if temperature != 1.0:
+            output = output / temperature
         forward_end = len(FORWARD_VALUES)
         turn_end = forward_end + len(TURN_VALUES)
         forward_log = torch.log_softmax(output[:, :forward_end], dim=-1)
@@ -258,6 +260,7 @@ def play_episode(
     trace_opening: bool = False,
     score_tempo: bool = False,
     opening_drill: bool = False,
+    rollout_temperature: float = 1.0,
 ) -> tuple[dict[str, np.ndarray] | None, dict]:
     game_map = generate_map(seed)
     grid = game_map.rows()
@@ -301,7 +304,7 @@ def play_episode(
     previous_own_total = 0.0
     gamma = 1.0 if official_score else GAMMA
     own_tank, opponent_tank = game.tanks[learner_side], game.tanks[opponent_side]
-    previous_damage = 0.0
+    previous_damage_dealt = 0.0
     previous_damage_taken = 0.0
     previous_opponent_total = 0.0
     first_exchange_decided = False
@@ -334,7 +337,9 @@ def play_episode(
                     action_id, value = 0, 0.0
                     learner_action = rule_bot.decide(observation)
                 else:
-                    probabilities, value = forward_numpy(features, weights)
+                    probabilities, value = forward_numpy(
+                        features, weights, temperature=rollout_temperature if sample else 1.0
+                    )
                     action_id = int(rng.choice(len(ACTIONS), p=probabilities)) if sample else int(np.argmax(probabilities))
                     learner_action = action_from_id(action_id, learner_side)
                 pending = {
@@ -371,17 +376,17 @@ def play_episode(
 
             scores = match_scores(game) if game.over else None
             current_score = scores[learner_side] if scores else game.score(learner_side)
+            dealt = own_tank.dmg_dealt - previous_damage_dealt
+            taken = opponent_tank.dmg_dealt - previous_damage_taken
+            previous_damage_dealt = own_tank.dmg_dealt
+            previous_damage_taken = opponent_tank.dmg_dealt
             if official_score:
                 reward = (current_score["total"] - previous_own_total) / 100.0
                 previous_own_total = current_score["total"]
                 if score_tempo:
-                    dealt = own_tank.dmg_dealt - previous_damage
-                    taken = opponent_tank.dmg_dealt - previous_damage_taken
-                    previous_damage = own_tank.dmg_dealt
-                    previous_damage_taken = opponent_tank.dmg_dealt
-                    # Keep giving credit after the official damage cap. Actual damage
-                    # received remains costly even if it is later repaired.
-                    reward += (0.40 * dealt - 0.45 * taken) / 100.0
+                    # The win objective already credits uncapped damage on both sides.
+                    if not win_rate_objective:
+                        reward += (0.40 * dealt - 0.45 * taken) / 100.0
                     if taken and nearby and reloading:
                         reward -= 0.20 * taken / 100.0
                     if opening_drill and own_tank.first_hit_tick == game.tick - 1:
@@ -411,9 +416,7 @@ def play_episode(
                     previous_opponent_total = opponent_total
                     # The official damage score is capped. Keep credit for each actual
                     # hit, including the hits needed to finish a damaged opponent.
-                    damage = own_tank.dmg_dealt - opponent_tank.dmg_dealt
-                    reward += 0.5 * (damage - previous_damage) / 100.0
-                    previous_damage = damage
+                    reward += 0.5 * (dealt - taken) / 100.0
                     if not first_exchange_decided and (own_tank.hits or opponent_tank.hits):
                         reward += 0.20 * (bool(own_tank.hits) - bool(opponent_tank.hits))
                         first_exchange_decided = True
@@ -425,9 +428,7 @@ def play_episode(
                     for key in reward_keys
                 ) / 100.0
                 if hybrid:
-                    damage = own_tank.dmg_dealt - opponent_tank.dmg_dealt
-                    reward += 1.5 * (damage - previous_damage) / 100.0
-                    previous_damage = damage
+                    reward += 1.5 * (dealt - taken) / 100.0
                 previous_score = current_score
                 previous_opponent_score = current_opponent_score
                 if game.over:
@@ -499,7 +500,8 @@ def play_episode(
 
 def train_episode_worker(task: tuple) -> tuple[dict[str, np.ndarray], dict]:
     (weights, opponent, seed, learner_side, action_seed, hybrid, official_score, win_bonus_points,
-     win_rate_objective, teacher, score_credit, trace_opening, score_tempo, opening_drill) = task
+     win_rate_objective, teacher, score_credit, trace_opening, score_tempo, opening_drill,
+     rollout_temperature) = task
     trajectory, result = play_episode(
         weights,
         opponent,
@@ -517,6 +519,7 @@ def train_episode_worker(task: tuple) -> tuple[dict[str, np.ndarray], dict]:
         trace_opening=trace_opening,
         score_tempo=score_tempo,
         opening_drill=opening_drill,
+        rollout_temperature=rollout_temperature,
     )
     return trajectory, result
 
@@ -617,6 +620,7 @@ def ppo_update(
     practice: PracticeExamples | None = None,
     teacher_weight: float = 0.0,
     hybrid: bool = False,
+    rollout_temperature: float = 1.0,
 ) -> float:
     all_observations = []
     all_actions = []
@@ -658,13 +662,13 @@ def ppo_update(
         ]), dtype=torch.long, device=device)
 
     with torch.no_grad():
-        old_logs, _ = model(observations)
+        old_logs, _ = model(observations, temperature=rollout_temperature)
         old_log_probs = action_log_probability(old_logs, actions, fire_inactive)
 
     losses = []
     for _ in range(epochs):
         for indices in torch.randperm(len(actions), device=device).split(batch_size):
-            joint_log, values = model(observations[indices])
+            joint_log, values = model(observations[indices], temperature=rollout_temperature)
             inactive = fire_inactive[indices] if fire_inactive is not None else None
             log_probs = action_log_probability(joint_log, actions[indices], inactive)
             ratio = (log_probs - old_log_probs[indices]).exp()
@@ -688,7 +692,7 @@ def ppo_update(
                 loss = loss + teacher_weight * practice.focused_loss(model)
             if reference_model is not None and reference_kl_coef > 0:
                 with torch.no_grad():
-                    reference_logs, _ = reference_model(observations[indices])
+                    reference_logs, _ = reference_model(observations[indices], temperature=rollout_temperature)
                     reference_probabilities = reference_logs.exp()
                 reference_kl = (reference_probabilities * (reference_logs - joint_log)).sum(dim=1)
                 if practice is not None and practice.duel:
@@ -784,6 +788,8 @@ def save_training_state(
     min_learning_rate: float = 5e-6,
     screen_failures: int = 0,
     paired_fresh_screens: bool = False,
+    rollout_temperature: float = 1.0,
+    rollback_patience: int = 0,
 ) -> None:
     weights = model_weights(model)
     save_weights_atomic(run_dir / "latest.npz", weights)
@@ -815,6 +821,8 @@ def save_training_state(
         "min_learning_rate": min_learning_rate,
         "screen_failures": screen_failures,
         "paired_fresh_screens": paired_fresh_screens,
+        "rollout_temperature": rollout_temperature,
+        "rollback_patience": rollback_patience,
         "torch_rng_state": torch.get_rng_state(),
         "cuda_rng_state": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
     }
@@ -1017,7 +1025,7 @@ def score_regression(rows, baseline_rows):
 
 
 def record_screen(
-    rows: list[dict], run_dir: Path, episode: int, opponent_rates: dict[str, float] | None,
+    rows: list[dict], run_dir: Path, episode: int,
     hybrid: bool, official_score: bool, reference_score: float | None = None,
     weak_opponent_names: list[str] | None = None,
     win_rate_objective: bool = False,
@@ -1027,14 +1035,6 @@ def record_screen(
     own_means = {name: float(np.mean([row[name] for row in rows])) for name in OWN_SCORE_FIELDS}
     metrics = win_rate_summary(rows)
     zero = sum(row["wins"] == 0 for row in rows)
-    if opponent_rates is not None:
-        for row in rows:
-            name = row["opponent"]
-            if win_rate_objective:
-                rate = row["win_rate"]
-                opponent_rates[name] = (opponent_rates.get(name, rate) + rate) / 2.0
-            else:
-                opponent_rates[name] = (row["wins"] + 2.0) / (row["games"] + 4.0)
     phase = rows[0]["phase"]
     tail = f", bottom_20%={win_key[1]:.1%}" if hybrid else ""
     comparison = {}
@@ -1077,15 +1077,19 @@ def record_screen(
     return (own_means["own_score"],) if official_score else win_key
 
 
-def win_rate_pools(opponents: list[dict], rates: dict[str, float]) -> tuple[list[str], list[str]]:
-    below_minimum, below_target = [], []
-    for opponent in opponents:
-        rate = rates.get(opponent["name"], MINIMUM_WIN_TARGET)
-        if rate < MINIMUM_WIN_TARGET:
-            below_minimum.append(opponent["executable"])
-        elif rate < OVERALL_WIN_TARGET:
-            below_target.append(opponent["executable"])
-    return list(dict.fromkeys(below_minimum)), list(dict.fromkeys(below_target))
+def win_sampling_probabilities(names: list[str], rates: dict[str, float]) -> np.ndarray:
+    win_rates = np.array([rates.get(name, MINIMUM_WIN_TARGET) for name in names])
+    floor_gap = np.maximum(0.0, MINIMUM_WIN_TARGET - win_rates)
+    target_gap = np.maximum(0.0, OVERALL_WIN_TARGET - win_rates)
+    uniform = np.full(len(names), 1.0 / len(names))
+    target_pool = target_gap / target_gap.sum() if target_gap.any() else uniform
+    floor_pool = floor_gap / floor_gap.sum() if floor_gap.any() else target_pool
+    requested = 0.25 * uniform + 0.50 * floor_pool + 0.25 * target_pool
+    # Redistribute excess probability so one lagging opponent cannot consume most rollouts.
+    cap = 2.5 / len(names)
+    capped = np.minimum(requested, cap)
+    room = cap - capped
+    return capped + (1.0 - capped.sum()) * room / room.sum()
 
 
 def sample_opponent_index(opponents: list[dict], rates: dict[str, float], rng: np.random.Generator) -> int:
@@ -1271,6 +1275,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     parser.add_argument("--seed", type=int, default=20261126)
     parser.add_argument("--rollout-seed", type=int, help="change training matches independently of evaluation maps")
+    parser.add_argument("--rollout-temperature", type=float,
+                        help="temperature for sampled actions and PPO likelihoods (default 1, or the saved value)")
     parser.add_argument("--learning-rate", type=float, help="PPO Adam step size (default: 0.0003 or the saved optimizer value)")
     parser.add_argument("--reference-kl-coef", type=float, default=0.05,
                         help="penalize drift from the run's initial policy to preserve its useful behavior")
@@ -1317,6 +1323,8 @@ def parse_args() -> argparse.Namespace:
                         help="maps per side and opponent in interim evaluation (fresh runs: 5 with --official-score, otherwise 1)")
     parser.add_argument("--max-screen-regressions", type=int, default=0,
                         help="restore best weights after rejected official-score screens and stop after this many consecutive rejections; 0 disables rollback")
+    parser.add_argument("--rollback-patience", type=int, default=0,
+                        help="keep training through rejected screens, then restore the incumbent after this many in a row and continue")
     parser.add_argument("--screen-lr-decay", type=float, default=0.5,
                         help="multiply the learning rate by this value after a rejected checkpoint when rollback is enabled")
     parser.add_argument("--min-learning-rate", type=float, default=5e-6,
@@ -1340,8 +1348,8 @@ def parse_args() -> argparse.Namespace:
     if args.practice_warmup < 0 or (args.practice_warmup and not args.practice_data):
         parser.error("--practice-warmup requires practice data and a non-negative update count")
     if args.score_teacher:
-        if args.win_rate_objective or args.win_bonus_points:
-            parser.error("--score-teacher uses only the learner's four official score components as the match return")
+        if args.win_bonus_points and not args.win_rate_objective:
+            parser.error("--score-teacher can use --win-bonus-points with --win-rate-objective")
         args.official_score = args.sdk_rookie = True
     if args.episodes < 0 or args.batch_games <= 0 or args.workers <= 0 or args.imitation_games < 0:
         parser.error("episode and imitation counts must be non-negative, batch-games and workers must be positive")
@@ -1357,16 +1365,20 @@ def parse_args() -> argparse.Namespace:
         parser.error("reference-kl-coef must be finite and non-negative")
     if args.max_screen_regressions < 0:
         parser.error("max-screen-regressions must be non-negative")
+    if args.rollback_patience < 0 or (args.rollback_patience and (args.max_screen_regressions or not args.paired_fresh_screens)):
+        parser.error("rollback-patience must be non-negative and requires paired-fresh-screens without max-screen-regressions")
     if not 0.0 < args.screen_lr_decay < 1.0:
         parser.error("screen-lr-decay must be between 0 and 1 exclusive")
     if not math.isfinite(args.min_learning_rate) or args.min_learning_rate <= 0:
         parser.error("min-learning-rate must be finite and positive")
     if args.max_screen_regressions and not args.official_score:
         parser.error("max-screen-regressions requires --official-score")
-    if args.paired_fresh_screens and not (args.official_score and args.max_screen_regressions):
-        parser.error("paired-fresh-screens requires --official-score and a positive --max-screen-regressions")
+    if args.paired_fresh_screens and not (args.official_score and args.eval_every):
+        parser.error("paired-fresh-screens requires --official-score and a positive evaluation interval")
     if args.rollout_seed is not None and args.rollout_seed < 0:
         parser.error("rollout-seed must be non-negative")
+    if args.rollout_temperature is not None and (not math.isfinite(args.rollout_temperature) or args.rollout_temperature <= 0):
+        parser.error("rollout-temperature must be finite and positive")
     if args.reference_run and not args.official_score:
         parser.error("--reference-run requires --official-score")
     if not math.isfinite(args.win_bonus_points) or args.win_bonus_points < 0:
@@ -1459,10 +1471,12 @@ def main() -> None:
             mix = "40% opening opponents by speed and health, 60% stronger opponents by kills and health"
         else:
             mix = "half uniform and half weighted by opponent difficulty" if practice.duel else "uniform"
+        if args.win_rate_objective:
+            mix = "adaptive by per-opponent win-rate shortfall"
         print(f"Score training pool: {', '.join(opponent_names)}. Sampling: {mix}. "
               "The teacher labels 1 in 4 rollout games.", flush=True)
     duel_training = practice is not None and practice.duel
-    if duel_training:
+    if duel_training and not args.win_rate_objective:
         print("Selection compares each opponent's win rate and four scores against the released policy on paired maps.",
               flush=True)
     archive_paths = {path.resolve() for path in args.self_play_checkpoints if path.suffix.lower() == ".zip"}
@@ -1509,12 +1523,16 @@ def main() -> None:
             raise SystemExit("resume with the same --reference-kl-coef setting as the saved state")
         if int(state.get("max_screen_regressions", 0)) != args.max_screen_regressions:
             raise SystemExit("resume with the same --max-screen-regressions setting as saved state")
+        if int(state.get("rollback_patience", 0)) != args.rollback_patience:
+            raise SystemExit("resume with the same --rollback-patience setting as saved state")
         if not math.isclose(float(state.get("screen_lr_decay", 0.5)), args.screen_lr_decay):
             raise SystemExit("resume with the same --screen-lr-decay setting as saved state")
         if not math.isclose(float(state.get("min_learning_rate", 5e-6)), args.min_learning_rate):
             raise SystemExit("resume with the same --min-learning-rate setting as saved state")
         if bool(state.get("paired_fresh_screens", False)) != args.paired_fresh_screens:
             raise SystemExit("resume with the same --paired-fresh-screens setting as saved state")
+        if args.rollout_temperature is not None and args.rollout_temperature != state.get("rollout_temperature", 1.0):
+            raise SystemExit("resume with the same --rollout-temperature setting as saved state")
         model = PPOModel({name: tensor.numpy() for name, tensor in state["model"].items()}).to(device)
         optimizer = torch.optim.Adam(model.parameters(), lr=3e-4)
         optimizer.load_state_dict(state["optimizer"])
@@ -1628,8 +1646,9 @@ def main() -> None:
         raise SystemExit("--weak-opponents requires archived self-play opponents")
     if args.win_rate_objective:
         self_play_rate = 0.15
-        print("Training mix: up to 30% below 50%, up to 25% for opponents between 50% and 90%, "
-              "15% self-play when available, remainder full pool.", flush=True)
+        print("Historical opponents: 25% uniform, 50% by deficit to the 50% floor and 25% by deficit to 90%. "
+              "Once the floor is met its share moves to the 90% target. "
+              "Each opponent is capped at 2.5 times its uniform share.", flush=True)
     elif weak_pool:
         self_play_rate = 0.20
         print(f"Training mix: 20% weak pool, 60% full pool, 20% self-play. "
@@ -1638,9 +1657,13 @@ def main() -> None:
     rollout_seed = args.rollout_seed if args.rollout_seed is not None else state.get("rollout_seed")
     if rollout_seed is None:
         rollout_seed = args.seed
+    rollout_temperature = args.rollout_temperature
+    if rollout_temperature is None:
+        rollout_temperature = state.get("rollout_temperature", 1.0)
     if args.learning_rate is not None:
         for group in optimizer.param_groups:
             group["lr"] = args.learning_rate
+    configured_learning_rate = float(optimizer.param_groups[0]["lr"])
     score_reference = state.get("score_reference")
     if args.reference_run:
         prior = torch.load(args.reference_run / "latest.pt", map_location="cpu", weights_only=False)
@@ -1668,6 +1691,7 @@ def main() -> None:
               f"{reference_score:.2f} points/game.", flush=True)
     print(f"PPO from game {episodes_done:,}: GAE lambda={gae_lambda:g} per frame, "
           f"learning_rate={optimizer.param_groups[0]['lr']:g}, rollout_seed={rollout_seed}, "
+          f"rollout_temperature={rollout_temperature:g}, "
           f"reference KL coefficient={args.reference_kl_coef:g}, "
           f"screen={screen_games} maps per side and opponent.", flush=True)
 
@@ -1691,6 +1715,8 @@ def main() -> None:
             min_learning_rate=args.min_learning_rate,
             screen_failures=screen_failures,
             paired_fresh_screens=args.paired_fresh_screens,
+            rollout_temperature=rollout_temperature,
+            rollback_patience=args.rollback_patience,
         )
 
     if not args.resume:
@@ -1716,8 +1742,8 @@ def main() -> None:
         print(f"PPO time budget: {args.training_hours:g}h before final evaluation.", flush=True)
     gamma = 1.0 if args.official_score else GAMMA
     games_since_report = 0
-    mix_groups = ("below_50", "below_90") if args.win_rate_objective else ("weak",)
-    opponent_mix = dict.fromkeys((*mix_groups, "full", "self_play"), 0)
+    mix_groups = ("below_50", "below_90", "at_90") if args.win_rate_objective else ("weak", "full")
+    opponent_mix = dict.fromkeys((*mix_groups, "self_play"), 0)
     losses = []
     next_report = ((episodes_done // args.report_every) + 1) * args.report_every
     next_eval = ((episodes_done // args.eval_every) + 1) * args.eval_every if args.eval_every else math.inf
@@ -1778,11 +1804,12 @@ def main() -> None:
                 temp.write_text(json.dumps({"settings": screen_settings, "rows": baseline_rows}), encoding="utf-8")
                 temp.replace(baseline_path)
             if opening_names and not incumbent:
-                score_weights = score_sampling_weights(rows, opening_names)
-                score_probabilities = [score_weights[name] for name in opponent_names]
-                print("Score training mix: " + ", ".join(
-                    f"{name}={score_weights[name]:.1%}" for name in opponent_names
-                ), flush=True)
+                if not args.win_rate_objective:
+                    score_weights = score_sampling_weights(rows, opening_names)
+                    score_probabilities = [score_weights[name] for name in opponent_names]
+                    print("Score training mix: " + ", ".join(
+                        f"{name}={score_weights[name]:.1%}" for name in opponent_names
+                    ), flush=True)
                 if args.score_tempo:
                     opening_rows = [row for row in rows if row["opponent"] in opening_names]
                     duel_rows = [row for row in rows if row["opponent"] not in opening_names]
@@ -1795,14 +1822,13 @@ def main() -> None:
                           f"duel HP={np.mean([row['own_survive'] for row in duel_rows]):.1f}, "
                           f"duel reload hits taken={1000 * reload_hits / max(1, reload_frames):.1f}/1000 close frames.",
                           flush=True)
-            current_rates = opponent_rates if episode == episodes_done else None
             comparison_rows = paired_incumbent_rows if paired_incumbent_rows is not None else baseline_rows
             paired_reference_score = (
                 float(np.mean([row["own_score"] for row in paired_incumbent_rows]))
                 if paired_incumbent_rows is not None else None
             )
             screen_reference_score = paired_reference_score if paired_reference_score is not None else reference_score
-            key = record_screen(rows, run_dir, episode, current_rates, args.hybrid, args.official_score,
+            key = record_screen(rows, run_dir, episode, args.hybrid, args.official_score,
                                 screen_reference_score, weak_opponent_names, args.win_rate_objective, comparison_rows)
             if practice is not None:
                 avg_score = key[-1]
@@ -1819,25 +1845,51 @@ def main() -> None:
                     "local_score_40": 40 * avg_score, "score_delta_per_game": delta,
                     "held_out_safe_drive_rate": drive_rate,
                 })
-                comparison = f"vs_start={40 * delta:+.1f}, " if delta is not None else ""
+                comparison = f"vs_reference={40 * delta:+.1f}, " if delta is not None else ""
                 print(f"Score screen: local_score_40={40 * avg_score:.1f}, "
                       f"{comparison}held_out_teacher_loss={imitation:.3f}.", flush=True)
                 if drive_rate is not None:
                     print(f"Held-out reload frames: {drive_rate:.1%} chose a safe drive at the reference turn.",
                           flush=True)
             improved = incumbent or best_key is None or key > best_key
+            sampling_rows = rows
             if paired_incumbent_rows is not None:
+                candidate_score = float(np.mean([row["own_score"] for row in rows]))
                 regression = score_regression(rows, paired_incumbent_rows)
-                improved = regression <= 0.0 and key[1] > paired_reference_score
+                comparison_metrics = {}
+                win_text = ""
+                if args.win_rate_objective:
+                    incumbent_metrics = win_rate_summary(paired_incumbent_rows)
+                    candidate_metrics = win_rate_summary(rows)
+                    incumbent_key = win_rate_key(incumbent_metrics, paired_reference_score)
+                    improved = key > incumbent_key
+                    decision_objective = "win-rate objective"
+                    comparison_metrics = {
+                        "candidate_win": candidate_metrics["average_win_rate"],
+                        "incumbent_win": incumbent_metrics["average_win_rate"],
+                        "candidate_min": candidate_metrics["minimum_win_rate"],
+                        "incumbent_min": incumbent_metrics["minimum_win_rate"],
+                    }
+                    win_text = (f"win {candidate_metrics['average_win_rate']:.1%} vs {incumbent_metrics['average_win_rate']:.1%}, "
+                                f"min {candidate_metrics['minimum_win_rate']:.1%} vs {incumbent_metrics['minimum_win_rate']:.1%}, ")
+                else:
+                    incumbent_key = (float(regression <= 0.0), paired_reference_score)
+                    improved = regression <= 0.0 and candidate_score > paired_reference_score
+                    decision_objective = "score with component guardrail"
                 append_jsonl(run_dir / "progress.jsonl", {
                     "type": "checkpoint_decision", "episodes": episode,
-                    "accepted": improved, "candidate_score": key[1],
+                    "accepted": improved, "candidate_score": candidate_score,
                     "incumbent_score": paired_reference_score,
+                    "incumbent_episode": best_episode, **comparison_metrics,
                     "component_regression": regression,
+                    "objective": decision_objective,
+                    "candidate_key": key,
+                    "incumbent_key": incumbent_key,
                 })
                 print(
-                    f"Paired fresh-map comparison at {episode:,}: candidate={key[1]:.2f}, "
-                    f"incumbent={paired_reference_score:.2f}, "
+                    f"Paired fresh-map comparison at {episode:,}: {win_text}candidate_score={candidate_score:.2f}, "
+                    f"incumbent_score={paired_reference_score:.2f} (game {best_episode:,}), "
+                    f"objective={decision_objective}, "
                     f"decision={'accepted' if improved else 'rejected'}.",
                     flush=True,
                 )
@@ -1847,9 +1899,14 @@ def main() -> None:
                 if not incumbent:
                     best_episode = episode
                     save_weights_atomic(run_dir / "best.npz", candidate)
+                    if screen_failures or args.rollback_patience:
+                        for group in optimizer.param_groups:
+                            group["lr"] = configured_learning_rate
                     screen_failures = 0
-            elif args.max_screen_regressions and not incumbent:
+            elif args.max_screen_regressions or args.rollback_patience:
                 screen_failures += 1
+            restore_after_patience = args.rollback_patience > 0 and screen_failures >= args.rollback_patience
+            if not improved and (args.max_screen_regressions or restore_after_patience):
                 best_weights = load_weights(run_dir / "best.npz")
                 if best_weights is None:
                     raise ValueError("could not reload best.npz after a rejected screen")
@@ -1860,19 +1917,35 @@ def main() -> None:
                 print(
                     f"Screen rejected at game {episode:,}; restored checkpoint {best_episode:,}, "
                     f"reset Adam, learning_rate={next_lr:g}, "
-                    f"consecutive_rejections={screen_failures}/{args.max_screen_regressions}.",
+                    f"consecutive_rejections={screen_failures}/{args.max_screen_regressions or args.rollback_patience}.",
                     flush=True,
                 )
-                if opening_names and paired_incumbent_rows is not None:
+                if paired_incumbent_rows is not None:
+                    sampling_rows = paired_incumbent_rows
+                if opening_names and not args.win_rate_objective and paired_incumbent_rows is not None:
                     score_weights = score_sampling_weights(paired_incumbent_rows, opening_names)
                     score_probabilities = [score_weights[name] for name in opponent_names]
                     print("Restored-policy training mix: " + ", ".join(
                         f"{name}={score_weights[name]:.1%}" for name in opponent_names
                     ), flush=True)
-                if screen_failures >= args.max_screen_regressions:
+                if restore_after_patience:
+                    screen_failures = 0
+                elif screen_failures >= args.max_screen_regressions:
                     stop_training = True
                     print("Stopping PPO early after consecutive rejected screens; retaining best.npz.", flush=True)
             if episode == episodes_done:
+                for row in sampling_rows:
+                    name = row["opponent"]
+                    if args.win_rate_objective:
+                        rate = row["win_rate"]
+                        opponent_rates[name] = (opponent_rates.get(name, rate) + rate) / 2.0
+                    else:
+                        opponent_rates[name] = (row["wins"] + 2.0) / (row["games"] + 4.0)
+                if args.win_rate_objective:
+                    probabilities = win_sampling_probabilities(opponent_names, opponent_rates)
+                    print("Next opponent mix: " + ", ".join(
+                        f"{name}={p:.1%}" for name, p in zip(opponent_names, probabilities)
+                    ), flush=True)
                 last_screen_episode = episode
             save_state()
 
@@ -1885,8 +1958,6 @@ def main() -> None:
                 screen_checkpoint(incumbent, incumbent=True)
             if best_key is None or (rescore_best and last_screen_episode != episodes_done):
                 screen_checkpoint(model_weights(model))
-        if args.win_rate_objective:
-            below_50, below_90 = win_rate_pools(opponents, opponent_rates)
         while episodes_done < args.episodes and time.perf_counter() < deadline and not stop_training:
             count = min(args.batch_games, args.episodes - episodes_done)
             snapshot = model_weights(model)
@@ -1894,9 +1965,7 @@ def main() -> None:
             self_play_pool = [*frozen_policies, *packaged_policies, *recent_policies]
             self_share = self_play_rate if self_play_pool else 0.0
             if args.win_rate_objective:
-                # Bound the share when only a few opponents remain below a threshold.
-                below_50_cutoff = self_share + min(0.30, 0.05 * len(below_50))
-                below_90_cutoff = below_50_cutoff + min(0.25, 0.04 * len(below_90))
+                win_probabilities = win_sampling_probabilities(opponent_names, opponent_rates)
             tasks = []
             for offset in range(count):
                 episode_number = episodes_done + offset
@@ -1905,26 +1974,31 @@ def main() -> None:
                 if draw < self_share:
                     opponent = self_play_pool[int(sample_rng.integers(len(self_play_pool)))]
                     opponent_mix["self_play"] += 1
-                elif args.win_rate_objective and draw < below_50_cutoff:
-                    opponent = below_50[int(sample_rng.integers(len(below_50)))]
-                    opponent_mix["below_50"] += 1
-                elif args.win_rate_objective and draw < below_90_cutoff:
-                    opponent = below_90[int(sample_rng.integers(len(below_90)))]
-                    opponent_mix["below_90"] += 1
                 elif weak_pool and draw < self_play_rate + 0.20:
                     opponent = weak_pool[int(sample_rng.integers(len(weak_pool)))]
                     opponent_mix["weak"] += 1
                 else:
-                    uniform = weak_pool or args.win_rate_objective or (practice is not None and not duel_training)
-                    if score_probabilities:
+                    uniform = weak_pool or (practice is not None and not duel_training)
+                    if args.win_rate_objective:
+                        index = int(sample_rng.choice(len(opponents), p=win_probabilities))
+                    elif score_probabilities:
                         index = int(sample_rng.choice(len(opponents), p=score_probabilities))
                     elif uniform:
                         index = int(sample_rng.integers(len(opponents)))
                     else:
                         index = sample_opponent_index(opponents, opponent_rates, sample_rng)
+                    name = opponent_names[index]
                     opponent = opponents[index]["executable"]
-                    opening_drill = opponents[index]["name"] in opening_names
-                    opponent_mix["full"] += 1
+                    opening_drill = name in opening_names
+                    group = "full"
+                    if args.win_rate_objective:
+                        rate = opponent_rates.get(name, MINIMUM_WIN_TARGET)
+                        group = "at_90"
+                        if rate < MINIMUM_WIN_TARGET:
+                            group = "below_50"
+                        elif rate < OVERALL_WIN_TARGET:
+                            group = "below_90"
+                    opponent_mix[group] += 1
                 seed = rollout_seed + 100_000 + episode_number * 9_973
                 learner_side = episode_number % 2
                 action_seed = rollout_seed + 700_000 + episode_number * 7_919 + learner_side
@@ -1932,7 +2006,7 @@ def main() -> None:
                               args.official_score, args.win_bonus_points, args.win_rate_objective,
                               teacher if (episode_number // 2) % 4 == 0 else None, practice is not None,
                               bool(opening_names) and episode_number % 31 == 0,
-                              args.score_tempo, opening_drill))
+                              args.score_tempo, opening_drill, rollout_temperature))
 
             if executor is None:
                 batch = [train_episode_worker(task) for task in tasks]
@@ -1945,7 +2019,7 @@ def main() -> None:
                 reference_model=reference_model, reference_kl_coef=args.reference_kl_coef,
                 practice=practice,
                 teacher_weight=0.15 if args.score_tempo else 0.15 + 0.55 * max(0.0, 1.0 - episodes_done / 8192),
-                hybrid=args.hybrid,
+                hybrid=args.hybrid, rollout_temperature=rollout_temperature,
             )
             losses.append(loss)
             recent.extend(batch_results)
@@ -1962,8 +2036,6 @@ def main() -> None:
                 if self_play_enabled:
                     recent_policies = [*recent_policies, (candidate, args.hybrid)][-3:]
                 screen_checkpoint(candidate)
-                if args.win_rate_objective:
-                    below_50, below_90 = win_rate_pools(opponents, opponent_rates)
                 next_eval = (episodes_done // args.eval_every + 1) * args.eval_every
 
             if should_report:

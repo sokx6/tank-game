@@ -1,0 +1,5 @@
+{
+  "runtime": "cpp",
+  "entrypoint": "main.cpp",
+  "sources": ["ZcyStrategy.cc"]
+}

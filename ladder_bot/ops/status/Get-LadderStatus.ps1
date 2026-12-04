@@ -24,14 +24,20 @@ $status | Select-Object `
     active_version,
     active_evaluation_status,
     active_evaluation_score,
+    minimum_evaluation_score,
     pending_submission_id,
     pending_version,
     pending_evaluation_status,
     pending_evaluation_score,
     ladder_rank,
+    ladder_elo,
+    fifth_ladder_elo,
     total_rank,
     total_score,
+    fifth_total_score,
     challenge_cooldown_seconds,
+    challenge_quota_remaining,
+    evaluation_quota_remaining,
     goal_met | Format-List
 
 if (@($status.active_series).Count -gt 0) {
