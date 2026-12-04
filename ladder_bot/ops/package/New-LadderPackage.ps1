@@ -47,7 +47,7 @@ if ([string]::IsNullOrWhiteSpace([string]$spec.entrypoint)) {
 }
 
 $sourceFiles = @(Get-ChildItem -LiteralPath $source -File -Recurse | Where-Object {
-    $_.Extension.ToLowerInvariant() -in @('.c', '.cc', '.cpp', '.h', '.hpp', '.json', '.txt', '.md')
+    $_.Extension.ToLowerInvariant() -in @('.c', '.cc', '.cpp', '.h', '.hpp', '.json', '.txt', '.md', '.weights')
 })
 $relativeNames = @($sourceFiles | ForEach-Object {
     [IO.Path]::GetRelativePath($source, $_.FullName).Replace('\', '/')
