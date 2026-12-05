@@ -113,7 +113,8 @@ def hypothetical_hit(
     return False, nearest
 
 
-def evaluate(executable: Path, replay: dict[str, Any], own_side: int, details: bool) -> dict[str, list[int]]:
+def evaluate(executable: Path, replay: dict[str, Any], own_side: int, details: bool,
+             omit_match_metadata: bool = False) -> dict[str, list[int]]:
     frames = {frame[0]: frame for frame in replay["frames"]}
     game_map = GameMap.from_dict(replay["map"])
     game = Game(game_map)
@@ -130,6 +131,9 @@ def evaluate(executable: Path, replay: dict[str, Any], own_side: int, details: b
             "grid": game_map.rows(),
         },
     }
+    if omit_match_metadata:
+        start.pop("kind", None)
+        start.pop("opponent", None)
     process = subprocess.Popen(
         [str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         text=True, encoding="utf-8", bufsize=1,
@@ -205,6 +209,8 @@ def main() -> None:
     parser.add_argument("--side", type=int, choices=(0, 1), default=1)
     parser.add_argument("--team-id", type=int)
     parser.add_argument("--details", action="store_true")
+    parser.add_argument("--omit-match-metadata", action="store_true",
+                        help="Omit optional kind/opponent fields as permitted by the competition protocol")
     args = parser.parse_args()
     aggregate: dict[str, list[int]] = {}
     for path in args.replay:
@@ -218,7 +224,7 @@ def main() -> None:
             ids = [int(match[color]["id"]) if match[color]["id"] is not None else None
                    for color in ("red", "blue")]
             side = ids.index(args.team_id)
-        counts = evaluate(args.executable, replay, side, args.details)
+        counts = evaluate(args.executable, replay, side, args.details, args.omit_match_metadata)
         print_counts(path.name, counts)
         for name, (shots, hits) in counts.items():
             total = aggregate.setdefault(name, [0, 0])
