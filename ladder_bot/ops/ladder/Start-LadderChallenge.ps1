@@ -20,6 +20,9 @@ param(
     [ValidateRange(0, 100000)]
     [double]$MinimumEvaluationScore = 0,
 
+    [ValidateRange(1, 64)]
+    [int]$MaximumProjectedTotalRank = 30,
+
     [switch]$Route10To5,
 
     [ValidateRange(1, 64)]
@@ -50,6 +53,7 @@ $runnerScript = Join-Path $ladderRoot 'run_ladder_test.ps1'
 $arguments = @{
     SubmissionId = $SubmissionId
     MinimumEvaluationScore = $MinimumEvaluationScore
+    MaximumProjectedTotalRank = $MaximumProjectedTotalRank
     PollSeconds = $PollSeconds
     ChallengeTimeoutSeconds = $ChallengeTimeoutSeconds
     OpponentWaitTimeoutSeconds = $OpponentWaitTimeoutSeconds

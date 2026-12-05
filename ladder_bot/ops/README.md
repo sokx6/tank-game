@@ -73,6 +73,10 @@ pwsh -File .\ladder_bot\ops\ladder\Start-LadderChallenge.ps1 -SubmissionId 16929
 
 主动挑战只选天梯排名高于本队的对手，总积分须保持前 30。查询时指定候选提交，脚本会取其正式人机分，按输掉一组后的双方 Elo 重新排列所有参榜队伍，再计算总积分名次。Elo 只显示整数，预测会考虑舍入范围内对本队最不利的名次。此结果假设其他队伍成绩维持查询时的数值。挑战脚本在发起每一组前复查双方排名，预计跌出总榜前 30 就停。
 
+2026-12-05 用户授权总榜第 31 时继续恢复排名，无需逐次确认。此阶段可在 `Start-LadderChallenge.ps1` 或 `Invoke-EloClimb.ps1` 加 `-MaximumProjectedTotalRank 31`，按同一边界筛选和入队复查。回到前 30 后使用默认值 30。
+
+本轮在总榜回升至第 25 名左右时停止并报告。用户允许战胜一队后重复挑战该队积累 Elo，可向 `Start-LadderChallenge.ps1` 继续传同一 `-TargetTeamId`。每组结算后刷新榜单，仍须满足对手排在本队前方、官网同队额度和冷却限制。
+
 ```powershell
 # 只查对手和负场后的总榜名次
 & .\.venv\Scripts\python.exe -X utf8 ladder_bot/ops/ladder/rank_opponents.py --min-rank 9 --max-rank 30 --project-submission 17423

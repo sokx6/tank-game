@@ -8,6 +8,8 @@ param(
     [int]$MinTargetRank = 9,
     [ValidateRange(1,64)]
     [int]$MaxTargetRank = 15,
+    [ValidateRange(1,64)]
+    [int]$MaximumProjectedTotalRank = 30,
     [switch]$AllowNonpositiveEstimate,
     [switch]$EvaluateFirst,
     [ValidateRange(0,180)]
@@ -48,7 +50,8 @@ for ($seriesNumber = 1; $seriesNumber -le $MaxSeries; $seriesNumber++) {
             if ($LASTEXITCODE -ne 0) { throw 'Opponent lookup failed.' }
             $candidates = @(@($json | ConvertFrom-Json) | Where-Object {
                 !$_.busy -and $_.rank -lt $status.ladder_rank -and
-                $_.loss_total_rank -in (1..30) -and ($AllowNonpositiveEstimate -or $_.estimated_delta -gt 0)
+                $_.loss_total_rank -ge 1 -and $_.loss_total_rank -le $MaximumProjectedTotalRank -and
+                ($AllowNonpositiveEstimate -or $_.estimated_delta -gt 0)
             })
             $opponent = $null
             if ($candidates.Count) {
@@ -69,7 +72,7 @@ for ($seriesNumber = 1; $seriesNumber -le $MaxSeries; $seriesNumber++) {
     }
     Write-Host ("Opponent #{0}, team {1}, estimated Elo {2:+0.00;-0.00;0.00}, quota remaining {3}." -f
         $opponent.rank, $opponent.team_id, $opponent.estimated_delta, $status.challenge_quota_remaining)
-    $report = & $runner -SubmissionId $SubmissionId -PassThru `
+    $report = & $runner -SubmissionId $SubmissionId -PassThru -MaximumProjectedTotalRank $MaximumProjectedTotalRank `
         -MinTargetRank $MinTargetRank -TargetRank $MaxTargetRank -TargetTeamId $opponent.team_id -PollSeconds 12
     [pscustomobject]$report | Select-Object series_id, outcome, elo_delta, rank_after, verified_active_submission_id
     if ($report.outcome -eq 'loss') { break }

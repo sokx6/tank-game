@@ -39,6 +39,9 @@ param(
     [ValidateRange(0, 100000)]
     [double]$MinimumEvaluationScore = 0,
 
+    [ValidateRange(1, 64)]
+    [int]$MaximumProjectedTotalRank = 30,
+
     [switch]$Route10To5,
 
     [ValidateRange(1, 64)]
@@ -486,7 +489,8 @@ function Invoke-LadderSeries {
                 ($_.status -in @('finished','completed')) -and
                 ([int]$_.challenger -eq $TeamId -or ($AvoidRecentOpponents -and [int]$_.defender -eq $TeamId))
             } | Sort-Object id -Descending | Select-Object -First 12)
-            if ($recent.Count -and !$AvoidRecentOpponents -and !$PreferLeastRecent) { $previousOpponent = [int]$recent[0].defender }
+            if ($recent.Count -and !$AvoidRecentOpponents -and !$PreferLeastRecent -and
+                ($TargetTeamId -le 0 -or $SkipLastOpponent)) { $previousOpponent = [int]$recent[0].defender }
             if ($PreferNewOpponent -or $AvoidRecentOpponents) {
                 foreach ($past in $recent) {
                     $opponentId = if ([int]$past.challenger -eq $TeamId) { [int]$past.defender } else { [int]$past.challenger }
@@ -567,7 +571,7 @@ function Invoke-LadderSeries {
             if (!$projection.opponent_rank -or !$projection.own_rank -or $projection.opponent_rank -ge $projection.own_rank) {
                 throw "Opponent is no longer ranked above us. Our rank: $($projection.own_rank), opponent: $($projection.opponent_rank)."
             }
-            if (!$projection.loss_total_rank -or $projection.loss_total_rank -gt 30) {
+            if (!$projection.loss_total_rank -or $projection.loss_total_rank -gt $MaximumProjectedTotalRank) {
                 throw "Holding this challenge: a loss projects to overall rank $($projection.loss_total_rank)."
             }
             Write-Host "Projected overall rank after a loss: $($projection.loss_total_rank), score $($projection.loss_total_score)."
