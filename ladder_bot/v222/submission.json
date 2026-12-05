@@ -1,0 +1,16 @@
+{
+  "runtime": "cpp",
+  "entrypoint": "main.cpp",
+  "sources": [
+    "ZcyBot.cc",
+    "ZcyPattern.cc",
+    "ZcyReaction.cc",
+    "ZcyDodge.cc",
+    "ZcyPathPlanner.cc",
+    "Vec.cc",
+    "ZcyScoringBot.cc",
+    "ZcyScoringPattern.cc",
+    "ZcyScoringReaction.cc",
+    "ZcyScoringDodge.cc"
+  ]
+}
