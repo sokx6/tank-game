@@ -657,6 +657,8 @@ function Wait-LadderSeries {
         $report.series = $series
         Save-Json -Value $report -Path $resultPath
         if ($series.status -in @('void', 'cancelled', 'canceled')) {
+            $report.replay_files = Save-SeriesReplays -Series $series -ReplayDirectory $ReplayDirectory
+            Save-Json -Value $report -Path $resultPath
             throw [System.OperationCanceledException]::new(
                 "Series $seriesId ended ($($series.status)). $($series.note) Receipt: $resultPath")
         }

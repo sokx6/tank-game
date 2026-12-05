@@ -127,6 +127,8 @@ pwsh -File .\ladder_bot\ops\status\Get-LadderStatus.ps1
 
 在官网手动发起的本队系列也可直接传入系列编号。脚本读取官网比分，等待结算并下载本队回放。对于没有本地入队记录的历史系列，官网未提供的赛前名次和参赛提交留空。
 
+系列作废时，脚本仍下载此前已经打完的小局，并把路径写到该系列回执的 `replay_files`。
+
 ```powershell
 pwsh -File .\ladder_bot\ops\ladder\Continue-LadderSeries.ps1 -SeriesId 3421
 ```
