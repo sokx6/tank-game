@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -21,17 +22,39 @@ def series_chance(wins, losses):
                for k in range(6, 12))
 
 
-def loss_projection(state, board, team, opponent, candidate_score):
-    """Worst overall rank consistent with the displayed, rounded pre-match Elo."""
-    ladder = sorted(state["rankings"], key=lambda row: row["rank"])
-    by_rank = {row["rank"]: row for row in ladder}
-    rated = {row["team_id"]: row["rating"] for row in ladder}
+def ranked_board_rows(state, board):
+    by_rank = {row["rank"]: row for row in state["rankings"]}
     eligible = {}
     for row in sorted((r for r in board["rows"] if r["state"] == "ranked"), key=lambda r: r["ladder_rank"]):
         entry = by_rank.get(row["ladder_rank"])
         if not entry or entry["name"] != row["name"] or row["effective_ladder_rank"] != len(eligible) + 1:
             raise ValueError("The two standings snapshots disagree. Refresh them before challenging.")
         eligible[entry["team_id"]] = row
+    return eligible
+
+
+def load_standings(api, project):
+    # The two pages are separate requests. Another series can settle between them.
+    for attempt in range(3):
+        state = api.request("/api/rank-challenge")
+        if not project:
+            return state, None
+        board = api.request("/api/public/competition/qualification")
+        try:
+            ranked_board_rows(state, board)
+        except ValueError:
+            if attempt == 2:
+                raise
+            time.sleep(1)
+            continue
+        return state, board
+
+
+def loss_projection(state, board, team, opponent, candidate_score):
+    """Worst overall rank consistent with the displayed, rounded pre-match Elo."""
+    ladder = sorted(state["rankings"], key=lambda row: row["rank"])
+    rated = {row["team_id"]: row["rating"] for row in ladder}
+    eligible = ranked_board_rows(state, board)
     if not board["elo"] or team not in eligible or team == opponent or opponent not in rated:
         raise ValueError("Cannot project this Elo series from the current standings.")
     fixed = [key for key in eligible if key not in (team, opponent)]
@@ -150,7 +173,6 @@ def main():
     token = read_token(args.api_log)
     api = Api(token, "seedcup_session=" + token)
     team = int(api.request("/api/me")["user"]["id"])
-    state = api.request("/api/rank-challenge")
     if args.project_submission:
         archive = api.request("/api/team/submissions")["submissions"]
         submission = next((row for row in archive if row["id"] == args.project_submission), None)
@@ -160,11 +182,10 @@ def main():
         args.candidate_score = evaluation["score"]
     if args.check_team and args.candidate_score is None:
         parser.error("--check-team requires --candidate-score")
-    if args.candidate_score is not None:
-        board = api.request("/api/public/competition/qualification")
-        if args.check_team:
-            print(json.dumps(loss_projection(state, board, team, args.check_team, args.candidate_score)))
-            return
+    state, board = load_standings(api, args.candidate_score is not None)
+    if args.check_team:
+        print(json.dumps(loss_projection(state, board, team, args.check_team, args.candidate_score)))
+        return
     file = ROOT / "ladder_bot/results" / f"round_robin_{team}.json"
     rows = json.loads(file.read_text(encoding="utf-8-sig"))["rows"] if file.exists() else []
     if state.get("elo"):
