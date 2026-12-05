@@ -9,6 +9,7 @@
 | 天梯 | `ladder/Start-LadderChallenge.ps1` | 使用归档提交发起指定名次挑战或 10→5 路线 |
 | 天梯 | `ladder/rank_opponents.py` | 用当前 Elo、官方循环赛和近期交手结果估算指定名次区间各队的单组 Elo 收益，默认第 9～15 名 |
 | 天梯 | `ladder/Invoke-EloClimb.ps1` | 按实时排名和对局记录逐组挑战，达到本次局数上限、失利或没有合适对手时返回 |
+| 天梯 | `ladder/Invoke-PreferredLadderSeries.ps1` | 轮换挑战 pipi 和「请输入队伍名称」，每组结算后更新名次、冷却和额度 |
 | 天梯 | `ladder/Continue-LadderSeries.ps1` | 恢复轮询已有系列直到结算 |
 | 天梯 | `ladder/Invoke-QualifiedClimb.ps1` | 按提交编号逐个验证人机分、等待上场结算并进行一次排位挑战 |
 | 状态 | `status/Get-LadderStatus.ps1` | 查询当前出战版本、评测、冷却、系列和榜单 |
@@ -101,6 +102,14 @@ pwsh -File .\ladder_bot\ops\ladder\Start-LadderChallenge.ps1 -SubmissionId 16929
 ```powershell
 & .\ladder_bot\ops\ladder\Invoke-QualifiedClimb.ps1 -SubmissionIds 16929 -GoalRank 5 -MinimumScore 10200
 ```
+
+指定对手连续对战时，传入已经选为出战的达标提交。脚本以官网当日次数为准，也会计入手动挑战和官网扣次的作废系列。两队都空闲时，优先当日交手较少的一队。预计负场后的总榜须在前 30，对手的天梯排名须高于本队。
+
+```powershell
+& .\ladder_bot\ops\ladder\Invoke-PreferredLadderSeries.ps1 -SubmissionId 18049
+```
+
+本次运行中，单组净输至少 4 小局会跳过该队。重启时可通过 `-SkipTeamIds` 传入当天已决定跳过的队伍编号。优先对手中没有合适的人选时，脚本可从排名更高的队伍中选择近期预计胜率至少一半、预计 Elo 收益为正的对手。较小比分的失利会结束脚本，供回放复盘。有作废回执且官网明确返还次数时，等冷却后允许重试一次。官网扣次或连续作废时结束运行。
 
 ```powershell
 pwsh -File .\ladder_bot\ops\ladder\Start-LadderChallenge.ps1 `

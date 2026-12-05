@@ -17,6 +17,7 @@ param(
     [switch]$EvaluateOnly,
     [switch]$ArchiveOnly,
     [switch]$PassThru,
+    [switch]$RequireSelectedSubmission,
 
     [string]$Entrypoint,
     [string]$Note,
@@ -960,6 +961,9 @@ if ($initialActive.Count -gt 0 -and (!$initialState.can_activate_while_defending
 $nextSubmission = if ($submissionState.pending_final_id) { $submissionState.pending_final_id } else { $submissionState.rank_strategy.id }
 $needsSelect = [int]$nextSubmission -ne $submissionId
 if ($needsSelect) {
+    if ($RequireSelectedSubmission) {
+        throw 'The selected ladder submission has changed.'
+    }
     $selection = if ($submissionState.qualification) { 'final' } else { 'select' }
     $null = Invoke-Api -Path "/api/team/submissions/$submissionId/$selection" -Method POST
     Write-Host "Selected submission $submissionId for the next ladder challenge."

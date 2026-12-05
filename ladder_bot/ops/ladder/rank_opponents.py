@@ -116,7 +116,7 @@ def with_archived_series(live_series, directory, team):
     return list(matches.values())
 
 
-def rank_opponents(state, team, round_robin, low, high):
+def rank_opponents(state, team, round_robin, low, high, include_last_opponent=False):
     own = next(row for row in state["rankings"] if row["team_id"] == team)
     quota = state["challenge_quota"]
     active = set(state["locked_teams"])
@@ -137,7 +137,7 @@ def rank_opponents(state, team, round_robin, low, high):
         opponent = row["team_id"]
         used = quota["pairs"].get(str(opponent), 0)
         if (not low <= row["rank"] <= high or row["rank"] >= own["rank"] or opponent not in ready or
-            used >= quota["pair_limit"] or opponent == last_opponent):
+            used >= quota["pair_limit"] or (opponent == last_opponent and not include_last_opponent)):
             continue
         expected = 1 / (1 + 10 ** ((row["rating"] - own["rating"]) / 400))
         robin = round_robin.get(opponent)
@@ -154,9 +154,11 @@ def rank_opponents(state, team, round_robin, low, high):
         # A single older series gives a noisy estimate when either team has changed its bot.
         chance = (support * series_chance(wins, losses) + 6.0 * expected) / (support + 6.0)
         candidates.append(dict(rank=row["rank"], team_id=opponent, name=row["name"], elo=row["rating"],
-            busy=opponent in active, today=used, round_robin=(f"{robin['wins']}-{robin['losses']}"
+            busy=opponent in active, today=used,
+            cooldown_seconds=(state.get("opponent_cooldowns") or {}).get(str(opponent), 0),
+            round_robin=(f"{robin['wins']}-{robin['losses']}"
             if robin and not robin["forfeit"] else None), recent=history[opponent][:3],
-            estimated_delta=round(16 * (chance - expected), 2)))
+            estimated_delta=round(16 * (chance - expected), 2), estimated_win_rate=round(chance, 3)))
     return sorted(candidates, key=lambda item: (item["busy"], -item["estimated_delta"], item["today"]))
 
 
@@ -165,6 +167,7 @@ def main():
     parser.add_argument("--min-rank", type=int, default=9)
     parser.add_argument("--max-rank", type=int, default=15)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--include-last-opponent", action="store_true")
     parser.add_argument("--candidate-score", type=float, help="Project the overall rank using this submission's official score.")
     parser.add_argument("--project-submission", type=int, help="Load the official score of an evaluated submission.")
     parser.add_argument("--check-team", type=int, help="Project one loss against this team and exit.")
@@ -190,7 +193,8 @@ def main():
     rows = json.loads(file.read_text(encoding="utf-8-sig"))["rows"] if file.exists() else []
     if state.get("elo"):
         state["series"] = with_archived_series(state["series"], file.parent, team)
-    candidates = rank_opponents(state, team, {r["opponent"]: r for r in rows}, args.min_rank, args.max_rank)
+    candidates = rank_opponents(state, team, {r["opponent"]: r for r in rows}, args.min_rank, args.max_rank,
+                                include_last_opponent=args.include_last_opponent)
     if args.candidate_score is not None:
         for item in candidates:
             item.update(loss_projection(state, board, team, item["team_id"], args.candidate_score))
