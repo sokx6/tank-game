@@ -1,0 +1,795 @@
+#ifndef ZCY_SEMIFINAL_V10_BOT_HPP
+#define ZCY_SEMIFINAL_V10_BOT_HPP
+
+#include "../common/picojson.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <queue>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace zcy {
+
+constexpr double PI = 3.14159265358979323846;
+constexpr double INF = 1e30;
+using Json = picojson::value;
+
+const Json& member(const Json& value, const char* key) {
+    static const Json empty;
+    return value.is<picojson::object>() ? value.get(key) : empty;
+}
+
+const Json& item(const Json& value, size_t index) {
+    static const Json empty;
+    return value.is<picojson::array>() ? value.get(index) : empty;
+}
+
+const picojson::array& array(const Json& value) {
+    static const picojson::array empty;
+    return value.is<picojson::array>() ? value.get<picojson::array>() : empty;
+}
+
+double number(const Json& value, double fallback = 0) {
+    return value.is<double>() ? value.get<double>() : fallback;
+}
+
+double number(const Json& value, const char* key, double fallback = 0) {
+    return number(member(value, key), fallback);
+}
+
+bool boolean(const Json& value, const char* key) {
+    const Json& field = member(value, key);
+    return field.is<bool>() && field.get<bool>();
+}
+
+std::string string(const Json& value, const char* key) {
+    const Json& field = member(value, key);
+    return field.is<std::string>() ? field.get<std::string>() : "";
+}
+
+struct Vec {
+    double x = 0;
+    double y = 0;
+    Vec operator+(Vec other) const { return {x + other.x, y + other.y}; }
+    Vec operator-(Vec other) const { return {x - other.x, y - other.y}; }
+    Vec operator*(double scale) const { return {x * scale, y * scale}; }
+    double length() const { return std::hypot(x, y); }
+    Vec unit() const { double n = length(); return n > 1e-8 ? *this * (1 / n) : Vec{}; }
+};
+
+double dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y; }
+double distance(Vec a, Vec b) { return (a - b).length(); }
+double clamp(double x, double lo, double hi) { return std::max(lo, std::min(hi, x)); }
+double angle_difference(double a, double b) { return std::remainder(a - b, 2 * PI); }
+Vec position(const Json& value) { return {number(value, "x"), number(value, "y")}; }
+
+double segment_distance(Vec a, Vec b) {
+    Vec delta = b - a;
+    double denominator = dot(delta, delta);
+    double t = denominator > 1e-10 ? clamp(-dot(a, delta) / denominator, 0, 1) : 0;
+    return (a + delta * t).length();
+}
+
+struct Rect { double x, y, w, h; };
+struct Cover { Rect rect; double hp; };
+
+bool segment_intersects(Vec a, Vec b, const Rect& r) {
+    double lo = 0, hi = 1;
+    Vec d = b - a;
+    const double p[] = {-d.x, d.x, -d.y, d.y};
+    const double q[] = {a.x - r.x, r.x + r.w - a.x, a.y - r.y, r.y + r.h - a.y};
+    for (int i = 0; i < 4; ++i) {
+        if (std::abs(p[i]) < 1e-10) {
+            if (q[i] < 0) return false;
+        } else {
+            double t = q[i] / p[i];
+            if (p[i] < 0) lo = std::max(lo, t);
+            else hi = std::min(hi, t);
+            if (lo > hi) return false;
+        }
+    }
+    return true;
+}
+
+struct Tank {
+    int id = -1, side = 0, reload = 0;
+    std::string role, carried;
+    Vec pos, velocity;
+    double hp = 0, heading = 0, turret = 0, speed = 2.5;
+    bool skill_ready = false;
+};
+
+struct Tower {
+    Vec pos;
+    double hp = 300;
+    int shield = 0, locks = 3;
+};
+
+struct TowerShot {
+    Vec aim;
+    int impact = 0;  // Frames from the observed state. Zero means no shot.
+};
+
+struct Defense {
+    int defender_id = -1;
+    const Tank* target = nullptr;
+};
+
+struct Shot { Vec pos, dir; };
+struct Artillery { Vec pos; int ticks; };
+
+struct History { Vec pos, velocity; int tick = -100; };
+
+class Bot {
+    int width = 36, height = 24, side = 0, tick = 0;
+    std::vector<Rect> walls, obstacles;
+    std::vector<Cover> covers;
+    std::vector<int> cover_cells;
+    std::map<int, std::vector<int>> route_covers;
+    std::vector<Vec> resource_points, active_resources;
+    std::vector<Tank> allies, enemies;
+    std::vector<Shot> shots;
+    std::vector<Artillery> artillery;
+    std::map<int, History> history;
+    Tower towers[2];
+    double damage_rate[2] = {0, 0};
+    double previous_hp[2] = {-1, -1};
+    int previous_tick = -1;
+    std::map<int, Vec> waypoints;
+    std::map<int, int> path_ticks;
+    std::map<int, bool> path_defending;
+    std::map<int, int> stalled_ticks;
+
+    bool free_point(Vec point, double radius = 0.38) const {
+        if (point.x < radius || point.y < radius || point.x > width - radius || point.y > height - radius)
+            return false;
+        for (const Rect& r : obstacles) {
+            Vec nearest{clamp(point.x, r.x, r.x + r.w), clamp(point.y, r.y, r.y + r.h)};
+            if (distance(point, nearest) < radius - 1e-6) return false;
+        }
+        for (const Tower& tower : towers)
+            if (distance(point, tower.pos) < 1.35 + radius - 1e-6) return false;
+        return true;
+    }
+
+    bool clear_path(Vec a, Vec b) const {
+        int steps = std::max(1, int(std::ceil(distance(a, b) / 0.2)));
+        for (int i = 1; i <= steps; ++i)
+            if (!free_point(a + (b - a) * (double(i) / steps))) return false;
+        return true;
+    }
+
+    bool clear_shot(Vec a, Vec b) const {
+        for (const Rect& wall : walls)
+            if (segment_intersects(a, b, wall)) return false;
+        return true;
+    }
+
+    TowerShot plan_tower_shot(Vec origin, bool heavy, bool check_units) const {
+        const Vec center = towers[1 - side].pos;
+        const Vec offset = center - origin;
+        const double gap = offset.length();
+        if (heavy) {
+            if (gap < 1.0 || gap > 11.5) return {};
+            double range = clamp(gap - 0.45, 1.0, 9.0);
+            // A mortar launched on the next tick lands after its full flight.
+            return {origin + offset * (range / gap), 1 + std::max(5, int(std::ceil(range / 0.9)))};
+        }
+        constexpr double radius = 1.35, muzzle = 0.5;
+        if (gap <= radius || gap > 12.0 + muzzle + radius) return {};
+        Vec lateral{-offset.y / gap, offset.x / gap};
+        // A tank, a supply station or the edge of a wall can screen only part of the tower.
+        for (double side_offset : {0.0, 0.72, -0.72, 1.14, -1.14}) {
+            Vec aim = center + lateral * side_offset;
+            Vec ray = (aim - origin).unit();
+            double cross = offset.x * ray.y - offset.y * ray.x;
+            double entry = dot(offset, ray) - std::sqrt(std::max(0.0, radius * radius - cross * cross));
+            if (entry - muzzle > 12.0) continue;
+            Vec contact = origin + ray * entry;
+            Vec start = origin + ray * muzzle;
+            if (!clear_shot(origin, contact)) continue;
+            bool blocked = false;
+            for (Vec station : active_resources)
+                if (segment_distance(start - station, contact - station) < 0.72) blocked = true;
+            if (check_units) {
+                for (const Tank& enemy : enemies) {
+                    double arrival = clamp(dot(enemy.pos - start, ray) / 1.2, 0.0, (entry - muzzle) / 1.2);
+                    Vec future = enemy.pos + enemy.velocity * arrival;
+                    if (segment_distance(start - future, contact - future) < 0.45) blocked = true;
+                }
+            }
+            if (!blocked) return {aim, std::max(1, int(std::ceil((entry - muzzle) / 1.2)))};
+        }
+        return {};
+    }
+
+    void read_map(const Json& map) {
+        width = int(number(map, "width", 36));
+        height = int(number(map, "height", 24));
+        width = std::max(1, std::min(128, width));
+        height = std::max(1, std::min(128, height));
+        walls.clear();
+        obstacles.clear();
+        resource_points.clear();
+        for (const Json& point : array(member(map, "resource_points")))
+            resource_points.push_back({number(item(point, 0)), number(item(point, 1))});
+        for (const std::string key : {"walls", "voids"}) {
+            for (const Json& value : array(member(map, key.c_str()))) {
+                if (array(value).size() < 4) continue;
+                Rect rect{number(item(value, 0)), number(item(value, 1)),
+                          number(item(value, 2)), number(item(value, 3))};
+                obstacles.push_back(rect);
+                if (key == "walls") walls.push_back(rect);
+            }
+        }
+        covers.clear();
+        cover_cells.assign(width * height, -1);
+        for (const Json& value : array(member(map, "cover"))) {
+            const Json& r = member(value, "rect");
+            if (number(value, "hp") <= 0 || array(r).size() < 4) continue;
+            Rect rect{number(item(r, 0)), number(item(r, 1)), number(item(r, 2)), number(item(r, 3))};
+            int index = int(covers.size());
+            covers.push_back({rect, number(value, "hp")});
+            for (int y = std::max(0, int(rect.y)); y < std::min(height, int(rect.y + rect.h)); ++y)
+                for (int x = std::max(0, int(rect.x)); x < std::min(width, int(rect.x + rect.w)); ++x)
+                    cover_cells[y * width + x] = index;
+        }
+        route_covers.clear();
+        path_ticks.clear();
+    }
+
+    void read_state(const Json& state) {
+        tick = int(number(state, "tick"));
+        allies.clear();
+        enemies.clear();
+        shots.clear();
+        artillery.clear();
+        active_resources.clear();
+        for (const Json& resource : array(member(state, "resources"))) {
+            int id = int(number(resource, "id", -1));
+            if (id >= 0 && size_t(id) < resource_points.size() && number(resource, "hp") > 0)
+                active_resources.push_back(resource_points[id]);
+        }
+        for (const Json& value : array(member(state, "towers"))) {
+            int owner = int(number(value, "side", -1));
+            if (owner < 0 || owner > 1) continue;
+            towers[owner] = {position(value), number(value, "hp", 300),
+                             int(number(value, "shield_ticks")), int(number(value, "locks", 3))};
+        }
+        if (previous_tick >= 0 && tick > previous_tick) {
+            double elapsed = (tick - previous_tick) / 10.0;
+            for (int owner = 0; owner < 2; ++owner) {
+                double loss = std::max(0.0, previous_hp[owner] - towers[owner].hp);
+                double decay = std::exp(-elapsed / 5.0);
+                damage_rate[owner] = damage_rate[owner] * decay + (loss / elapsed) * (1 - decay);
+            }
+        }
+        previous_tick = tick;
+        for (int owner = 0; owner < 2; ++owner) previous_hp[owner] = towers[owner].hp;
+
+        for (const Json& value : array(member(state, "tanks"))) {
+            Tank tank;
+            tank.id = int(number(value, "id", -1));
+            tank.side = int(number(value, "side", -1));
+            tank.role = string(value, "role");
+            tank.pos = position(value);
+            tank.hp = number(value, "hp");
+            tank.reload = int(number(value, "reload"));
+            tank.heading = number(value, "heading") * PI / 180;
+            tank.turret = number(value, "turret_heading") * PI / 180;
+            tank.speed = number(value, "move_speed", 2.5);
+            tank.skill_ready = boolean(value, "skill_ready");
+            tank.carried = string(value, "item");
+            if (tank.id < 0 || tank.hp <= 0) continue;
+            History& old = history[tank.id];
+            int age = tick - old.tick;
+            if (tank.side == side) {
+                if (age > 0 && age <= 2 && distance(tank.pos, old.pos) < 0.035)
+                    ++stalled_ticks[tank.id];
+                else
+                    stalled_ticks[tank.id] = 0;
+            }
+            if (age > 0 && age <= 3) {
+                Vec observed = (tank.pos - old.pos) * (1.0 / age);
+                if (observed.length() <= 0.5) tank.velocity = old.velocity * 0.35 + observed * 0.65;
+            }
+            old = {tank.pos, tank.velocity, tick};
+            (tank.side == side ? allies : enemies).push_back(tank);
+        }
+        for (const Json& value : array(member(state, "shots"))) {
+            if (array(value).size() < 5 || int(number(item(value, 2), side)) == side) continue;
+            shots.push_back({{number(item(value, 0)), number(item(value, 1))},
+                             Vec{number(item(value, 3)), number(item(value, 4))}.unit()});
+        }
+        for (const Json& value : array(member(state, "artillery"))) {
+            if (array(value).size() < 3) continue;
+            artillery.push_back({{number(item(value, 0)), number(item(value, 1))}, int(number(item(value, 2)))});
+        }
+    }
+
+    double estimated_time(int owner) const {
+        double rate = damage_rate[owner];
+        for (const Tank& tank : owner == side ? enemies : allies) {
+            double d = distance(tank.pos, towers[owner].pos);
+            double reach = tank.role == "heavy" ? 9.0 : 12.0;
+            if (d > reach + 2 || (tank.role != "heavy" && !clear_shot(tank.pos, towers[owner].pos))) continue;
+            double firing = tank.role == "heavy" ? 8.0 : tank.role == "assault" ? 10.7 : 6.7;
+            rate += firing * (d <= reach ? 0.65 : 0.25);
+        }
+        if (rate < 0.2) return INF;
+        return towers[owner].hp / rate + towers[owner].locks * 3.0 + towers[owner].shield / 10.0;
+    }
+
+    Defense plan_defense() const {
+        Defense choice;
+        if (!ZCY_TEAM_STRATEGY || enemies.empty()) return choice;
+        const double home_time = estimated_time(side);
+        if (home_time >= estimated_time(1 - side)) return choice;
+        double best_saved_damage = 0;
+        for (const Tank& ally : allies) {
+            const bool heavy = ally.role == "heavy";
+            // Pulling a tank off a working firing lane cancels its next tower hit.
+            if (plan_tower_shot(ally.pos, heavy, true).impact) continue;
+            for (const Tank& enemy : enemies) {
+                const Vec home = towers[side].pos;
+                const double tower_gap = distance(enemy.pos, home);
+                const bool mortar = enemy.role == "heavy";
+                if (tower_gap > (mortar ? 11.5 : 13.85)) continue;
+                if (!mortar && !clear_shot(enemy.pos, home - (home - enemy.pos).unit() * 1.35)) continue;
+                const double gap = distance(ally.pos, enemy.pos);
+                if (!heavy && !clear_shot(ally.pos, enemy.pos)) continue;
+                double approach = std::max(0.0, gap - (heavy ? 9.0 : 12.5)) / ally.speed;
+                if (approach > 2.0) continue;
+                double shot_damage = heavy ? 28.0 : ally.role == "assault" ? 24.0 : 16.0;
+                int shots_needed = int(std::ceil(enemy.hp / shot_damage));
+                double flight = heavy ? 1.0 : std::min(gap, 12.5) / 12.0;
+                double kill_time = std::max(approach, ally.reload / 10.0) + flight +
+                    (shots_needed - 1) * (heavy ? 3.5 : 1.5);
+                if (kill_time >= std::min(8.0, home_time)) continue;
+                double dps = mortar ? 9.0 : enemy.role == "assault" ? 10.7 : 6.7;
+                double saved = std::min(8.0, home_time - kill_time) * dps / (1.0 + kill_time);
+                if (saved > best_saved_damage) {
+                    best_saved_damage = saved;
+                    choice = {ally.id, &enemy};
+                }
+            }
+        }
+        return choice;
+    }
+
+    const Tank* select_enemy(const Tank& tank) const {
+        const Tank* best = nullptr;
+        double best_score = INF;
+        for (const Tank& enemy : enemies) {
+            double gap = distance(tank.pos, enemy.pos);
+            bool can_shoot = tank.role == "heavy" || clear_shot(tank.pos, enemy.pos);
+            double score = gap + (can_shoot ? 0.0 : 5.0);
+            score -= clamp((50.0 - enemy.hp) / 20.0, 0.0, 1.0) * 1.5;
+            score -= std::max(0.0, 7.0 - distance(enemy.pos, towers[side].pos)) * 0.25;
+            if (score < best_score) {
+                best_score = score;
+                best = &enemy;
+            }
+        }
+        return best;
+    }
+
+    Vec route(const Tank& tank, const Tank* threat, const std::vector<Vec>& assigned,
+              std::vector<int>& gates) const {
+        gates.clear();
+        bool defend = threat != nullptr;
+        bool can_open = !defend && !covers.empty() &&
+            std::any_of(allies.begin(), allies.end(), [](const Tank& ally) { return ally.role != "scout"; });
+        const int count = width * height;
+        std::vector<double> dist(count, INF);
+        std::vector<int> parent(count, -1);
+        std::vector<char> open(count, false);
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+                open[y * width + x] = (can_open && cover_cells[y * width + x] >= 0) ||
+                    free_point({x + 0.5, y + 0.5});
+        int sx = std::max(0, std::min(width - 1, int(tank.pos.x)));
+        int sy = std::max(0, std::min(height - 1, int(tank.pos.y)));
+        using Entry = std::pair<double, int>;
+        std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> queue;
+        for (int y = std::max(0, sy - 1); y <= std::min(height - 1, sy + 1); ++y) {
+            for (int x = std::max(0, sx - 1); x <= std::min(width - 1, sx + 1); ++x) {
+                int id = y * width + x;
+                Vec point{x + 0.5, y + 0.5};
+                if (!open[id] || !clear_path(tank.pos, point)) continue;
+                dist[id] = distance(tank.pos, point);
+                queue.push({dist[id], id});
+            }
+        }
+        if (queue.empty()) return tank.pos;
+        const int dx[] = {1, 1, 0, -1, -1, -1, 0, 1};
+        const int dy[] = {0, 1, 1, 1, 0, -1, -1, -1};
+        while (!queue.empty()) {
+            auto [cost, id] = queue.top();
+            queue.pop();
+            if (cost > dist[id] + 1e-6) continue;
+            int x = id % width, y = id / width;
+            for (int i = 0; i < 8; ++i) {
+                int nx = x + dx[i], ny = y + dy[i];
+                if (nx < 0 || nx >= width || ny < 0 || ny >= height) continue;
+                int next = ny * width + nx;
+                if (!open[next] || (dx[i] && dy[i] && (!open[y * width + nx] || !open[ny * width + x]))) continue;
+                double next_cost = cost + (dx[i] && dy[i] ? 1.4142 : 1.0);
+                if (can_open && cover_cells[next] >= 0 && cover_cells[next] != cover_cells[id])
+                    next_cost += 1.8;
+                if (next_cost < dist[next]) {
+                    dist[next] = next_cost;
+                    parent[next] = id;
+                    queue.push({next_cost, next});
+                }
+            }
+        }
+        Vec target = defend ? threat->pos : towers[1 - side].pos;
+        double best_score = INF;
+        double fallback_score = INF;
+        int best = -1;
+        int fallback = -1;
+        const bool heavy = tank.role == "heavy";
+        for (int id = 0; id < count; ++id) {
+            if (!open[id] || dist[id] >= INF) continue;
+            if (can_open && cover_cells[id] >= 0) continue;
+            Vec point{id % width + 0.5, id / width + 0.5};
+            double gap = distance(point, target);
+            bool firing_position = defend
+                ? gap >= (heavy ? 1.2 : 1.9) && gap <= (heavy ? 8.7 : 11.4) &&
+                  (heavy || clear_shot(point, target))
+                : gap <= (heavy ? 10.0 : 13.55) && plan_tower_shot(point, heavy, false).impact > 0;
+            double fallback_value = dist[id] + 2.4 * gap;
+            if (fallback_value < fallback_score) { fallback_score = fallback_value; fallback = id; }
+            if (!firing_position) continue;
+            double score = dist[id] + gap * (tank.role == "heavy" ? 0.08 : 0.03);
+            if (!defend) {
+                if (gap <= 9.0) score += 1.5 * towers[1 - side].locks;
+                if (heavy) score += 2.0 * std::max(0.0, gap - 9.5);
+                // Compare firing lanes by whether a visible opponent can actually hit this cell.
+                if (tank.role != "scout" && score < best_score) {
+                    for (const Tank& enemy : enemies) {
+                        Vec offset = point - enemy.pos;
+                        double separation = offset.length();
+                        if (enemy.role == "heavy") {
+                            if (separation < 10.8) score += std::min(2.0, 10.8 - separation);
+                            continue;
+                        }
+                        if (separation > 12.92 || !clear_shot(enemy.pos, point)) continue;
+                        double bearing = std::atan2(offset.y, offset.x);
+                        double turn = std::abs(angle_difference(bearing, enemy.turret));
+                        double exposure = (enemy.role == "assault" ? 2.4 : 1.6) +
+                            2.0 * std::max(0.0, 1.0 - turn / (PI / 3));
+                        score += exposure * (tank.hp <= 48 ? 1.5 : 1.0);
+                    }
+                }
+            }
+            if (ZCY_TEAM_STRATEGY) {
+                for (Vec other : assigned) score += std::max(0.0, 3.0 - distance(point, other)) * 2.2;
+                for (const Tank& enemy : enemies) {
+                    double separation = distance(point, enemy.pos);
+                    if (tank.role == "heavy" && separation < 4) score += (4 - separation) * 0.8;
+                }
+            }
+            if (score < best_score) { best_score = score; best = id; }
+        }
+        if (best_score >= INF) best = fallback;
+        if (best < 0) return tank.pos;
+        std::vector<int> path;
+        for (int at = best; at >= 0; at = parent[at]) path.push_back(at);
+        std::reverse(path.begin(), path.end());
+        if (can_open) {
+            for (int id : path) {
+                int gate = cover_cells[id];
+                if (gate >= 0 && std::find(gates.begin(), gates.end(), gate) == gates.end())
+                    gates.push_back(gate);
+            }
+        }
+        Vec waypoint = tank.pos;
+        for (int id : path) {
+            Vec candidate{id % width + 0.5, id / width + 0.5};
+            if (distance(tank.pos, candidate) > 3 || !clear_path(tank.pos, candidate)) break;
+            waypoint = candidate;
+        }
+        return waypoint;
+    }
+
+    Vec movement(const Tank& tank, Vec waypoint) const {
+        double remaining = distance(tank.pos, waypoint);
+        Vec desired = (waypoint - tank.pos).unit();
+        if (remaining > 0.5) {
+            const Tank* blocker = nullptr;
+            double nearest = INF;
+            for (const std::vector<Tank>* group : {&allies, &enemies}) {
+                for (const Tank& other : *group) {
+                    if (other.id == tank.id) continue;
+                    Vec offset = other.pos - tank.pos;
+                    double ahead = dot(offset, desired);
+                    double lateral = std::abs(offset.x * desired.y - offset.y * desired.x);
+                    if (ahead > 0 && ahead < std::min(2.4, remaining + 0.5) && lateral < 0.95 && ahead < nearest) {
+                        nearest = ahead;
+                        blocker = &other;
+                    }
+                }
+            }
+            if (blocker) {
+                Vec across{-desired.y, desired.x};
+                Vec left = tank.pos + across * 1.3 - desired * 0.15;
+                Vec right = tank.pos - across * 1.3 - desired * 0.15;
+                if (clear_path(tank.pos, left)) waypoint = left;
+                else if (clear_path(tank.pos, right)) waypoint = right;
+                remaining = distance(tank.pos, waypoint);
+                desired = (waypoint - tank.pos).unit();
+            }
+        }
+        double approach = std::min(1.0, remaining / std::max(0.01, tank.speed * 0.1));
+        Vec best = desired;
+        double best_score = -INF;
+        std::vector<Vec> candidates{desired, {0, 0}};
+        for (int i = 0; i < 16; ++i) {
+            double angle = 2 * PI * i / 16;
+            candidates.push_back({std::cos(angle), std::sin(angle)});
+        }
+        for (Vec candidate : candidates) {
+            Vec pos = tank.pos;
+            double heading = tank.heading;
+            double risk = 0;
+            bool following_route = distance(candidate, desired) < 1e-6;
+            bool reached_waypoint = false;
+            double combat_strafe = 0;
+            for (int step = 1; step <= 7; ++step) {
+                Vec previous = pos;
+                if (candidate.length() > 0.01 && !reached_waypoint) {
+                    Vec next = pos + drive_step(candidate, heading, tank.speed);
+                    if (following_route && distance(pos, waypoint) <= distance(pos, next)) {
+                        next = waypoint;
+                        reached_waypoint = true;
+                    }
+                    bool blocked = !free_point(next);
+                    for (const std::vector<Tank>* group : {&allies, &enemies}) {
+                        for (const Tank& other : *group) {
+                            if (other.id == tank.id) continue;
+                            Vec other_before = other.pos + other.velocity * (step - 1);
+                            Vec other_after = other.pos + other.velocity * step;
+                            double before = distance(pos, other_before);
+                            double after = distance(next, other_after);
+                            double closest = segment_distance(pos - other_before, next - other_after);
+                            if (closest < 0.755 && after < before + 0.001) blocked = true;
+                        }
+                    }
+                    if (blocked) risk += 5;
+                    else pos = next;
+                }
+                for (const Shot& shot : shots) {
+                    Vec bullet = shot.pos + shot.dir * (step * 1.2);
+                    Vec bullet_before = bullet - shot.dir * 1.2;
+                    double gap = segment_distance(previous - bullet_before, pos - bullet);
+                    if (gap < 1.2 && clear_shot(shot.pos, bullet)) risk += (1.2 - gap) * 10;
+                }
+                for (const Tank& enemy : enemies) {
+                    if (enemy.role == "heavy") continue;
+                    Vec origin = enemy.pos + enemy.velocity * step;
+                    Vec gun{std::cos(enemy.turret), std::sin(enemy.turret)};
+                    Vec offset = pos - origin;
+                    double along = dot(offset, gun);
+                    double across = std::abs(offset.x * gun.y - offset.y * gun.x);
+                    if (along > 0.3 && along < 12.8 && across < 1.2 && clear_shot(origin, pos))
+                        risk += (1.2 - across) * (enemy.role == "assault" ? 2.0 : 1.5);
+
+                    double initial_gap = distance(tank.pos, enemy.pos);
+                    if (initial_gap < 8.0 && initial_gap > 1.4) {
+                        Vec relative = previous - (enemy.pos + enemy.velocity * (step - 1));
+                        Vec movement_step = pos - previous;
+                        double tangent = std::abs(relative.unit().x * movement_step.y -
+                                                  relative.unit().y * movement_step.x);
+                        double engagement = clamp((8.0 - initial_gap) / 6.0, 0.0, 1.0);
+                        combat_strafe += tangent * engagement;
+                    }
+                }
+                for (const Artillery& shell : artillery)
+                    if (std::abs(shell.ticks - step) <= 1)
+                        risk += std::max(0.0, 3.0 - distance(pos, shell.pos)) * 5;
+                for (const Tank& ally : allies)
+                    if (ally.id != tank.id) risk += std::max(0.0, 1.0 - distance(pos, ally.pos)) * 2;
+            }
+            double progress = distance(tank.pos, waypoint) - distance(pos, waypoint);
+            double score = 2.5 * progress + 1.8 * combat_strafe - risk;
+            int stalled = stalled_ticks.count(tank.id) ? stalled_ticks.at(tank.id) : 0;
+            if (remaining > 0.65 && stalled >= 4)
+                score += std::min(4.0, 0.75 * (stalled - 3)) * distance(pos, tank.pos);
+            if (score > best_score) { best_score = score; best = candidate; }
+        }
+        return distance(best, desired) < 1e-6 ? best * approach : best;
+    }
+
+    static Vec drive_step(Vec command, double& heading, double speed) {
+        if (command.length() < 1e-8) return {};
+        double direction = std::atan2(command.y, command.x);
+        double turn = angle_difference(direction, heading);
+        if (std::abs(turn) > PI / 2) turn = angle_difference(direction + PI, heading);
+        heading += clamp(turn, -PI / 10, PI / 10);
+        if (std::abs(turn) > PI / 4) return {};
+        double forward = std::min(1.0, command.length()) * std::cos(direction - heading);
+        return Vec{std::cos(heading), std::sin(heading)} * (0.1 * speed * forward);
+    }
+
+    bool cover_aim(Vec origin, const Rect& rect, bool heavy, Vec& aim) const {
+        aim = {clamp(origin.x, rect.x + 0.24, rect.x + rect.w - 0.24),
+               clamp(origin.y, rect.y + 0.24, rect.y + rect.h - 0.24)};
+        double gap = distance(origin, aim);
+        if (heavy) return gap >= 1 && gap <= 9;
+        if (gap > 12.5) return false;
+        for (const Rect& wall : walls) {
+            if (wall.x == rect.x && wall.y == rect.y && wall.w == rect.w && wall.h == rect.h) continue;
+            if (segment_intersects(origin, aim, wall)) return false;
+        }
+        return true;
+    }
+
+    const Cover* opening_shot(const Tank& tank, Vec origin, Vec& target) const {
+        if (covers.empty() || tank.role == "scout") return nullptr;
+        bool heavy = tank.role == "heavy";
+        const Cover* result = nullptr;
+        double maximum = -INF;
+        for (size_t i = 0; i < covers.size(); ++i) {
+            const Cover& cover = covers[i];
+            double demand = 0;
+            for (const Tank& ally : allies) {
+                auto plan = route_covers.find(ally.id);
+                if (plan == route_covers.end()) continue;
+                auto found = std::find(plan->second.begin(), plan->second.end(), int(i));
+                if (found != plan->second.end()) demand += found == plan->second.begin() ? 2.0 : 1.0;
+            }
+            Vec aim;
+            if (demand == 0 || !cover_aim(origin, cover.rect, heavy, aim)) continue;
+            double score = 2.0 * demand - distance(origin, aim) * 0.1;
+            // The assault can take the near panel while the heavy shoots over it at the far panel.
+            if (heavy) {
+                for (const Tank& ally : allies) {
+                    Vec direct;
+                    if (ally.role == "assault" && ally.reload <= 8 &&
+                        (ally.skill_ready || cover.hp <= 24) && cover_aim(ally.pos, cover.rect, false, direct))
+                        score -= 12;
+                }
+            }
+            if (score > maximum) { maximum = score; result = &cover; target = aim; }
+        }
+        return result;
+    }
+
+    Json action(const Tank& tank, const Tank* threat, Vec waypoint) const {
+        Vec direction = movement(tank, waypoint);
+        double heading = tank.heading;
+        Vec origin = tank.pos + drive_step(direction, heading, tank.speed);
+        if (!free_point(origin)) origin = tank.pos;
+        const Tower& tower = towers[1 - side];
+        const bool heavy = tank.role == "heavy";
+        const TowerShot shot = plan_tower_shot(origin, heavy, true);
+        Vec target = shot.impact ? shot.aim : tower.pos;
+        Vec enemy_target{};
+        const Tank* chosen = threat ? threat : select_enemy(tank);
+        double nearest = chosen ? distance(tank.pos, chosen->pos) : INF;
+        bool tower_available = shot.impact && tower.shield <= shot.impact;
+        // An attacker may use a long shield window for a duel if it can reload for the opening.
+        int reload_cycle = heavy ? 35 : 15;
+        bool reserve_for_tower = shot.impact && tower.shield < shot.impact + reload_cycle;
+        // A mortar may round a corner or be pushed a few cells away while already loaded.
+        // Keep that round for the tower if a short approach beats the next reload.
+        if (heavy && !shot.impact && !threat && tower.shield < reload_cycle) {
+            double approach = distance(origin, tower.pos) - 11.5;
+            if (approach > 0 && approach < tank.speed * (reload_cycle - 5) / 10.0 &&
+                (!chosen || chosen->hp > 32 || nearest > 9.4))
+                reserve_for_tower = true;
+        }
+        if (!shot.impact && !threat && distance(origin, waypoint) > 0.35 &&
+            distance(waypoint, tower.pos) < distance(origin, tower.pos)) {
+            TowerShot next_shot = plan_tower_shot(waypoint, heavy, false);
+            double arrival = distance(origin, waypoint) * 10.0 / tank.speed;
+            if (next_shot.impact && arrival < reload_cycle &&
+                tower.shield < next_shot.impact + reload_cycle) reserve_for_tower = true;
+        }
+        bool engage = chosen && (threat || !reserve_for_tower);
+        if (engage) {
+            double flight = tank.role == "heavy" ? clamp(nearest / 0.9, 5, 10) : nearest / 1.2;
+            enemy_target = chosen->pos + chosen->velocity * flight;
+            enemy_target.x = clamp(enemy_target.x, 0.1, width - 0.1);
+            enemy_target.y = clamp(enemy_target.y, 0.1, height - 0.1);
+            target = enemy_target;
+        }
+        Vec opening;
+        const Cover* gate = !threat && !shot.impact ? opening_shot(tank, origin, opening) : nullptr;
+        if (gate) { engage = false; target = opening; }
+        double gap = distance(origin, target);
+        if (engage && tank.role == "heavy" && gap < 1.0) {
+            Vec aim = (target - origin).unit();
+            if (aim.length() < 0.5) aim = Vec{std::cos(tank.turret), std::sin(tank.turret)};
+            Vec landing = origin + aim;
+            if (landing.x < 0.4 || landing.x >= width - 0.4 || landing.y < 0.4 || landing.y >= height - 0.4) {
+                double best = INF;
+                for (int i = 0; i < 32; ++i) {
+                    double angle = 2 * PI * i / 32;
+                    Vec candidate = origin + Vec{std::cos(angle), std::sin(angle)};
+                    if (candidate.x < 0.4 || candidate.x >= width - 0.4 ||
+                        candidate.y < 0.4 || candidate.y >= height - 0.4) continue;
+                    double error = distance(candidate, target);
+                    if (error < best) { best = error; landing = candidate; }
+                }
+            }
+            target = landing;
+            gap = 1.0;
+        }
+        bool in_range = tank.role == "heavy" ? gap >= 1 && gap <= 9 : gap <= 12.3;
+        bool fire = gate || (engage ? in_range && (tank.role == "heavy" || clear_shot(origin, target)) : tower_available);
+        picojson::object result;
+        result["id"] = Json(double(tank.id));
+        result["x"] = Json(direction.x);
+        result["y"] = Json(direction.y);
+        result["aim"] = Json(std::atan2(target.y - origin.y, target.x - origin.x));
+        result["fire"] = Json(fire);
+        if (tank.role == "heavy") result["range"] = Json(clamp(gap, 1.0, 9.0));
+        bool shield = tank.role == "scout" && tank.skill_ready &&
+            ((chosen && nearest < 7) || !shots.empty() || !artillery.empty());
+        double hp_until_lock = tower.hp - tower.locks * 75.0;
+        bool burst = tank.role == "assault" && tank.skill_ready && fire && tank.reload <= 1 &&
+            (gate ? gate->hp > 24 : engage || hp_until_lock > 16.0);
+        result["skill"] = Json(shield || burst);
+        result["boost"] = Json(distance(tank.pos, waypoint) > 2.0);
+        result["use_item"] = Json(tank.carried == "thermal" ||
+            (tank.carried == "guard" && ((chosen && nearest < 8) || !shots.empty() || !artillery.empty())));
+        return Json(result);
+    }
+
+public:
+    Json decide(const Json& message) {
+        side = int(number(message, "side"));
+        if (side != 0 && side != 1) side = 0;
+        const Json& map = member(message, "map");
+        if (map.is<picojson::object>()) read_map(map);
+        read_state(member(message, "state"));
+        const Defense defense = plan_defense();
+        std::vector<Vec> assigned;
+        picojson::array actions;
+        for (const Tank& tank : allies) {
+            const Tank* threat = tank.id == defense.defender_id ? defense.target : nullptr;
+            bool defend = threat != nullptr;
+            bool refresh = !path_ticks.count(tank.id) || tick - path_ticks[tank.id] >= 5 ||
+                path_defending[tank.id] != defend || distance(tank.pos, waypoints[tank.id]) < 0.35;
+            if (refresh) {
+                waypoints[tank.id] = route(tank, threat, assigned, route_covers[tank.id]);
+                path_ticks[tank.id] = tick;
+                path_defending[tank.id] = defend;
+            }
+            assigned.push_back(waypoints[tank.id]);
+        }
+        for (const Tank& tank : allies) {
+            const Tank* threat = tank.id == defense.defender_id ? defense.target : nullptr;
+            actions.push_back(action(tank, threat, waypoints[tank.id]));
+        }
+        picojson::object reply;
+        reply["type"] = Json(std::string("action"));
+        reply["frame"] = Json(number(message, "frame"));
+        reply["actions"] = Json(actions);
+        return Json(reply);
+    }
+};
+
+int run() {
+    Bot bot;
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        Json input;
+        std::string error = picojson::parse(input, line);
+        if (!error.empty() || !input.is<picojson::object>()) continue;
+        std::cout << bot.decide(input).serialize() << std::endl;
+    }
+    return 0;
+}
+
+}  // namespace zcy
+#endif
