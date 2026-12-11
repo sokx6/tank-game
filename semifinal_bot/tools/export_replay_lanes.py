@@ -150,11 +150,62 @@ def export_approaches(files, output):
     print(f"{len(candidates)} map/role groups, {len(lines) - 3} approaches saved to {output}")
 
 
+def export_team_approaches(files, output):
+    fields = json.loads((ROOT / "semifinal_bot/testdata/maps.json").read_text(encoding="utf-8"))["maps"]
+    fields = {field["name"]: field for field in fields}
+    roles = ("scout", "assault", "heavy")
+    plans = defaultdict(list)
+    for source in sorted(set(files)):
+        paths = {}
+        records = json.loads(source.read_text(encoding="utf-8"))
+        for record in records:
+            if not record["winner"] or record["role"] not in roles:
+                continue
+            field = fields[record["map"]]
+            shots = record["shots"]
+            for i, shot in enumerate(shots):
+                if shot[0] > 155:
+                    break
+                group = [p for p in shots[i:] if p[0] <= shot[0] + 110
+                         and math.dist(p[1:], shot[1:]) < 3]
+                if len(group) < 3:
+                    continue
+                # Keep a simultaneous route from the same team and actual game.
+                points = [p for p in record["trace"] if p[0] < shot[0]] + [shot]
+                if not 4 <= len(points) <= 18:
+                    continue
+                paths[record["role"]] = (shot[0], group[2][0],
+                                          [normalize(p, record["side"], field) for p in points])
+                break
+        if len(paths) != len(roles):
+            continue
+        first = [paths[r][0] for r in roles]
+        # A single early scout hit is less valuable than sustained assault and mortar fire.
+        cost = 0.4 * max(first) + 0.3 * sum(first) / 3 + 0.3 * max(paths[r][1] for r in roles[1:])
+        plans[field["name"]].append((cost, source.stem, paths))
+    if not plans:
+        raise ValueError("No winning team had three sustained firing lanes")
+    lines = ["// All three routes for each map were driven in the same online win.",
+             "constexpr Approach team_approaches[] = {"]
+    for field, pool in sorted(plans.items()):
+        _, game, paths = min(pool, key=lambda option: (option[0], option[1]))
+        lines.append("    // " + game)
+        for role in roles:
+            points = paths[role][2]
+            vertices = ", ".join("{%.2f, %.2f}" % p for p in points)
+            lines.append("    {u8" + json.dumps(field) + ', "' + role + '", ' + str(len(points))
+                         + ", {" + vertices + "}},")
+    output.write_text("\n".join([*lines, "};", ""]), encoding="utf-8")
+    print(f"{len(plans)} maps with complete team approaches saved to {output}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("matches", nargs="+", help="Official match IDs")
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--approaches", action="store_true", help="Keep the approach sampled at one-second intervals")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--approaches", action="store_true", help="Keep the approach sampled at one-second intervals")
+    modes.add_argument("--team-approaches", action="store_true", help="Select all three trajectories from the same winning game")
     parser.add_argument("--cache", type=Path, default=ROOT / ".local/semifinal/lanes")
     args = parser.parse_args()
     args.cache.mkdir(parents=True, exist_ok=True)
@@ -174,7 +225,9 @@ def main():
                 data = collect_game(player_frames(token, match, index), game["winner"])
                 path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             files.append(path)
-    if args.approaches:
+    if args.team_approaches:
+        export_team_approaches(files, args.output)
+    elif args.approaches:
         export_approaches(files, args.output)
     else:
         export(files, args.output)
