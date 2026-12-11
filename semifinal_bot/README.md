@@ -72,9 +72,12 @@ python -X utf8 semifinal_bot/tools/site_ops.py pve <提交编号> <地图编号>
 python -X utf8 semifinal_bot/tools/site_ops.py rankings
 python -X utf8 semifinal_bot/tools/site_ops.py challenge <本队日常出战提交编号> <对手队伍编号>
 python -X utf8 semifinal_bot/tools/tower_timeline.py <回放链接中的32位比赛ID> 1 2
+python -X utf8 semifinal_bot/tools/compare_replay_opening.py <比赛ID> v16 v20 --games 1 3 6
 ```
 
 时间线工具依赖 `websocket-client`。局号从 1 开始。每次连接一个官方播放器，只汇总事件。同一护盾结束后仍未观察到塔掉血时，对应间隔为 `null`。
+
+有挑战排队期间切换过版本时，可以用开场比对工具核对归属。先编译要比较的版本。工具用已下载的官方示例引擎重放开局，到双方可能接触时截止，输出各候选与线上轨迹的平均及最大位置误差，单位为格。多个候选的开局完全一致时，需要结合其他地图或服务器回执辨别。
 
 ```powershell
 python -X utf8 semifinal_bot/tools/site_ops.py download-request <房间码>
