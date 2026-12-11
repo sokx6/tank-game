@@ -1,4 +1,4 @@
-"""Operate the semifinal submission and ordinary PvP practice APIs."""
+"""Operate semifinal submissions, practice rooms and daily ranked challenges."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BASE = "https://tank.dian.org.cn"
 SUBMISSIONS = "/api/team/semifinal/submissions"
 PRACTICE = "/api/team/semifinal/pvp-practice"
+STANDINGS = "/api/team/semifinal/elo?estimates=true"
 
 
 def connect() -> requests.Session:
@@ -44,6 +45,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("status", help="查询提交、练习房和邀请状态")
+    commands.add_parser("rankings", help="查询日常积分榜、锁定队伍、挑战冷却和剩余额度")
+    pve = commands.add_parser("pve", help="创建单局官方人机房，进房后由房主开始")
+    pve.add_argument("submission", type=int)
+    pve.add_argument("map", type=int, choices=range(10))
+    ranked = commands.add_parser("challenge", help="用指定日常出战提交向排名更高的队伍发起一场积分挑战")
+    ranked.add_argument("submission", type=int)
+    ranked.add_argument("opponent", type=int)
     commands.add_parser("opponents", help="列出可邀请的队伍")
     room = commands.add_parser("room", help="查询指定复赛练习房的当前比分和记录")
     room.add_argument("code")
@@ -84,6 +92,9 @@ def main() -> None:
         data = request(session, "GET", PRACTICE).json()
         print(json.dumps(data.get("opponents", []), ensure_ascii=False, indent=2))
         return
+    if args.action == "rankings":
+        print(json.dumps(request(session, "GET", STANDINGS).json(), ensure_ascii=False))
+        return
     if args.action == "room":
         data = request(session, "GET", PRACTICE).json()
         found = next((room for room in data.get("rooms", []) if room["code"] == args.code), None)
@@ -101,6 +112,26 @@ def main() -> None:
     elif args.action in ("practice", "official"):
         path = "/practice-active" if args.action == "practice" else "/active"
         response = request(session, "PUT", SUBMISSIONS + path, json={"submission_id": args.id})
+    elif args.action == "pve":
+        response = request(session, "POST", "/api/team/rehearsal/rooms", json={
+            "mode": "zone", "map_index": args.map, "practice": True, "games": 1,
+            "control": "strategy", "submission_id": args.submission,
+        })
+    elif args.action == "challenge":
+        rows = request(session, "GET", SUBMISSIONS).json()["rows"]
+        active = next((row for row in rows if row.get("practice_activated_at")), None)
+        if not active or active["id"] != args.submission:
+            raise SystemExit("指定版本与官网当前日常出战提交不一致")
+        board = request(session, "GET", STANDINGS).json()
+        team_id = request(session, "GET", "/api/me").json()["user"]["id"]
+        own = next((row for row in board["rows"] if row["team_id"] == team_id), None)
+        opponent = next((row for row in board["rows"] if row["team_id"] == args.opponent), None)
+        if not own or not opponent or opponent["rank"] >= own["rank"]:
+            raise SystemExit("对手须在当前日常积分榜排在本队前方")
+        state = board["challenge"]
+        if state["current"] or any(team in state["locked"] for team in (own["team_id"], args.opponent)):
+            raise SystemExit("当前已有对局或队伍已锁定")
+        response = request(session, "POST", "/api/team/rehearsal/challenges", json={"defender": args.opponent})
     elif args.action == "self-play":
         response = request(session, "POST", PRACTICE + "/self-play", json={
             "submission_id": args.id, "other_submission_id": args.other_id,

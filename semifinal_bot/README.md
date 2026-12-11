@@ -12,24 +12,26 @@
 - `v4/` 保留 V3 的交火与移动改进，按当前选中目标的距离决定是否离塔转火，并在敌方进入己塔火力窗口时安排一到两车协同回防。
 - `v5/` 撤销 V4 的双车提前回防，沿用 V3 单车回防，并让离塔交火条件使用实际选中目标的距离，避免因近处有敌人却转火到远处目标而偏离拆塔任务。
 - `v6/` 基于 V1 实现共享目的地的三车寻路，考虑防御塔锁血后的游戏内击退机制，并在有车辆能够有效攻击敌塔时保持一个拆塔任务。
+- `v7/` 从 V5 延伸。直射车检查塔的可见边缘和遮挡物，重装利用溅射从击退范围外拆塔。车辆按炮弹实际到达时刻留弹，护盾结束即可接续伤害。
 - `common/picojson.h` 是提交包使用的 JSON 库。
 - `testdata/maps.json` 保存官方十张复赛地图的初始数据。
 - `tools/build.py` 编译并生成提交包。
 - `tools/site_ops.py` 操作提交、版本对练和普通 PvP 约战。
 - `tools/analyze_replays.py` 汇总每局和所有完赛小局的胜负、塔耐久、开火、命中事件及敌车附近的静止时间。
+- `tools/tower_timeline.py` 从官网逐局播放器读取首次伤塔、解盾至下次掉血的间隔和挡弹次数。
 - `tools/local_match.py` 使用已下载的官方示例引擎执行本地调试。
 
 ## 构建
 
 在仓库根目录执行，环境需提供 `g++` 和 Python。生成文件保存在 `.local/semifinal/build/`。
 
-当前通过版本对练选中的日常出战为 V5（提交 66），以 6 比 2 击败 V1。V6 为实验候选。
+12 月 11 日选中的日常出战为 V7（提交 205），线上版本对练以 6 比 2 击败 V5。实际生效提交以选手中心的日常出战标记为准。
 
 ```powershell
-python semifinal_bot/tools/build.py v5
+python semifinal_bot/tools/build.py v7
 ```
 
-压缩包为 `.local/semifinal/build/semifinal-v5.zip`。每个版本通过根目录下的 `submission.json` 指定 C++ 入口。省略版本参数时构建编号最新的版本。
+压缩包为 `.local/semifinal/build/semifinal-v7.zip`。每个版本通过根目录下的 `submission.json` 指定 C++ 入口。省略版本参数时构建编号最新的版本。
 
 ## 官网操作
 
@@ -54,6 +56,17 @@ python -X utf8 semifinal_bot/tools/site_ops.py cancel <请求编号>
 ```
 
 本队版本对练直接开始。普通 PvP 约战需要匹配成功或对方接受邀请，赛果用于练习。比赛结束后，自对练回放可直接下载。外队练习的逐帧回放需要先申请并得到对方同意。
+
+单局官方人机房可指定提交和地图编号。在选手中心进入脚本返回的房间并点击「开始」，三车均交给策略。日常积分挑战使用两队当时的日常出战版本，对方离线也能开打。脚本在排队前核对己方提交、双方名次与占用状态，官网结算一整组 BO11 后更新 Elo。[选手中心](https://tank.dian.org.cn/team) · [日常积分榜](https://tank.dian.org.cn/semifinal/rankings)
+
+```powershell
+python -X utf8 semifinal_bot/tools/site_ops.py pve <提交编号> <地图编号>
+python -X utf8 semifinal_bot/tools/site_ops.py rankings
+python -X utf8 semifinal_bot/tools/site_ops.py challenge <本队日常出战提交编号> <对手队伍编号>
+python -X utf8 semifinal_bot/tools/tower_timeline.py <回放链接中的32位比赛ID> 1 2
+```
+
+时间线工具依赖 `websocket-client`。局号从 1 开始。每次连接一个官方播放器，只汇总事件。同一护盾结束后仍未观察到塔掉血时，对应间隔为 `null`。
 
 ```powershell
 python -X utf8 semifinal_bot/tools/site_ops.py download-request <房间码>
