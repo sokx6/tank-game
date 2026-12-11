@@ -105,10 +105,56 @@ def export(files, output):
     print(f"{len(samples)} map/role groups, {len(lines) - 3} opening lanes saved to {output}")
 
 
+def export_approaches(files, output):
+    fields = json.loads((ROOT / "semifinal_bot/testdata/maps.json").read_text(encoding="utf-8"))["maps"]
+    fields = {field["name"]: field for field in fields}
+    candidates = defaultdict(list)
+    for source in sorted(set(files)):
+        for record in json.loads(source.read_text(encoding="utf-8")):
+            if not record["winner"]:
+                continue
+            def point(sample):
+                return normalize(sample, record["side"], fields[record["map"]])
+            shots = record["shots"]
+            for index, shot in enumerate(shots):
+                tick = shot[0]
+                if tick > 155:
+                    break
+                group = [p for p in shots[index:] if p[0] <= tick + 110 and math.dist(point(shot), point(p)) < 3]
+                if len(group) < 3:
+                    continue
+                cost = 0.65 * tick + 0.35 * group[2][0] - 2.2 * min(5, len(group))
+                trace = record["trace"]
+                end = min(trace, key=lambda p: abs(tick - p[0]))
+                path = [point(p) for p in trace if p[0] < end[0]] + [point(shot)]
+                if len(path) >= 4:
+                    candidates[record["map"], record["role"]].append((cost, path, record["team"], source.stem))
+                    break
+    if not candidates:
+        raise ValueError("No successful opening trajectories were found")
+    lines = ["// Online winning opening trajectories normalized to the red spawn.",
+             "struct Approach { const char* field; const char* role; int length; Vec points[18]; };",
+             "constexpr Approach approaches[] = {"]
+    for (field, role), paths in sorted(candidates.items()):
+        chosen = []
+        for cost, path, _team, _source in sorted(paths):
+            if len(chosen) == 3 or (chosen and cost > chosen[0][0] + 35):
+                break
+            if any(math.dist(old[-1], path[-1]) < 2.8 and
+                   math.dist(old[len(old) // 2], path[len(path) // 2]) < 3 for _, old in chosen):
+                continue
+            vertices = ", ".join("{%.2f, %.2f}" % p for p in path)
+            lines.append("    {u8" + json.dumps(field) + ', "' + role + '", ' + str(len(path)) + ", {" + vertices + "}},")
+            chosen.append((cost, path))
+    output.write_text("\n".join([*lines, "};", ""]), encoding="utf-8")
+    print(f"{len(candidates)} map/role groups, {len(lines) - 3} approaches saved to {output}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("matches", nargs="+", help="Official match IDs")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--approaches", action="store_true", help="Keep the approach sampled at one-second intervals")
     parser.add_argument("--cache", type=Path, default=ROOT / ".local/semifinal/lanes")
     args = parser.parse_args()
     args.cache.mkdir(parents=True, exist_ok=True)
@@ -128,7 +174,10 @@ def main():
                 data = collect_game(player_frames(token, match, index), game["winner"])
                 path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
             files.append(path)
-    export(files, args.output)
+    if args.approaches:
+        export_approaches(files, args.output)
+    else:
+        export(files, args.output)
 
 
 if __name__ == "__main__":
