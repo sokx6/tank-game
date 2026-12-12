@@ -1846,16 +1846,16 @@ class Bot {
         bool engage = duel.total_damage > 0 &&
             (escort || surrounded || blocking_mortar || threat || quick_elimination ||
              break_pursuit || !reserve_for_tower);
-        if (tank.role == "assault" && !threat && !quick_elimination && !break_pursuit) {
-            // Keep the assault gun on the tower while the other roles handle routine duels.
-            engage = false;
-            target = shot.impact ? shot.aim : tower.pos;
-        }
         if (tank.burst && tower_available && !threat) engage = false;
         if (engage) {
             target = duel.aim;
         } else if (!shot.impact && chosen && !reserve_for_tower) {
             target = chosen->pos;
+        }
+        if (tank.role == "assault" && !threat && !quick_elimination && !break_pursuit) {
+            // Keep the assault gun on the tower while the other roles handle routine duels.
+            engage = false;
+            target = shot.impact ? shot.aim : tower.pos;
         }
         Vec opening;
         const Cover* gate = !threat && !shot.impact ? opening_shot(tank, origin, opening) : nullptr;
