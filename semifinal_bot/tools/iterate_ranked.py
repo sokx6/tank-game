@@ -79,14 +79,24 @@ def candidates(board, matches, own):
             continue
         wins = sum(r["result"] == "win" for r in history)
         margins = [r["score"][0] - r["score"][1] for r in history]
-        if not wins or (margins[0] <= -4 and (len(margins) == 1 or margins[1] < 0)):
+        if not wins:
             continue
         weight = [1 / (i + 1) for i in range(len(history))]
-        expected = sum(w * (0.5 + m / 12) for w, m in zip(weight, margins)) / sum(weight)
+        expected = sum(w * (1.0 if r["result"] == "win" else 0.0 if r["result"] == "loss"
+                            else 0.5) for w, r in zip(weight, history)) / sum(weight)
         if expected < 0.53:
             continue
         estimate = row["elo_estimate"]
         gain = expected * sum(estimate["win"]) / 2 + (1 - expected) * sum(estimate["loss"]) / 2
+        higher_neighbors = [r for r in board["rows"] if r["rank"] < row["rank"] and
+                            r["rank"] >= max(5, row["rank"] - 5)]
+        if higher_neighbors:
+            gain += sum(r["elo_estimate"]["loss"][0] * 0.15 for r in higher_neighbors) / len(higher_neighbors)
+        # Prefer recent clean wins while retaining valid opponents whose past loss was close.
+        if margins[0] >= 3:
+            gain += 1.0
+        if len(margins) > 1 and margins[0] >= 3 and margins[1] >= 3:
+            gain += 1.0
         pool.append((gain, expected, row))
     return [row for _, _, row in sorted(pool, key=lambda entry: entry[:2], reverse=True)]
 
@@ -188,7 +198,8 @@ def publish(state, session):
     response.raise_for_status()
     if active(get(session, SUBMISSIONS)["rows"])["id"] != row["id"]:
         raise ValueError("日常版本激活未得到确认")
-    state.update(phase="ready", version=version, submission=row["id"], room=None)
+    state.update(phase="ready", version=version, submission=row["id"], room=None,
+                 reviewed_until=state.get("reviewed_until", 0))
     del state["candidate"]
     save(LOCAL / "state.json", state)
     event("activated", version=version, submission=row["id"], sha256=digest)
