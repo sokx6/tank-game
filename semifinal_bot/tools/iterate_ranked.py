@@ -162,6 +162,8 @@ def prepare(state, match, session):
     for src in current.iterdir():
         if src.is_file() and src.name not in (*changes, "submission.json"):
             shutil.copyfile(src, dest / src.name)
+        if int(state["version"][1:]) < 53:
+            shutil.copyfile(BOT / "v53" / "bot.hpp", dest / "bot.hpp")
     for name in changes:
         shutil.copyfile(draft / name, dest / name)
     manifest = json.loads((current / "submission.json").read_bytes())
