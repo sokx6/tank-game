@@ -1,0 +1,122 @@
+"""Review one settled ranked series, caching verified official replay frames."""
+
+import argparse
+import json
+import math
+import re
+import time
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import websocket
+
+from export_siege_openings import towerside_shot
+from site_ops import ROOT, connect, request
+from tower_timeline import player_frames
+
+
+CACHE = ROOT / ".local/semifinal/review"
+
+
+def load_game(session, match_id, game):
+    CACHE.mkdir(parents=True, exist_ok=True)
+    path = CACHE / f"{match_id}-{game}.json"
+    if path.exists():
+        records = json.loads(path.read_bytes())
+        if records and records[-1].get("frame", {}).get("result"):
+            return records
+    token = session.headers["Authorization"].removeprefix("Bearer ")
+    for attempt in range(3):
+        try:
+            records = list(player_frames(token, match_id, game))
+            if not records or not records[-1]["frame"].get("result"):
+                raise RuntimeError("回放尚未包含终局帧")
+            break
+        except (RuntimeError, OSError, websocket.WebSocketException):
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=CACHE, delete=False) as tmp:
+        json.dump(records, tmp, ensure_ascii=False, separators=(",", ":"))
+    Path(tmp.name).replace(path)
+    return records
+
+
+def attack_stats(records, side):
+    first_hit, locks = None, []
+    roles = {}
+    previous_hp = {}
+    previous_tick = -1
+    for record in records:
+        frame = record["frame"]
+        tick = frame["tick"]
+        if tick <= previous_tick:
+            continue
+        previous_tick = tick
+        tower = frame["towers"][1 - side]
+        if first_hit is None and tower["hp"] < 300:
+            first_hit = tick
+        if len(locks) < 3 and tower["hp"] <= 225 - len(locks) * 75:
+            locks.append(tick)
+        fired = {fx[4] for fx in frame["fx"] if fx[0] == "fire" and len(fx) > 4}
+        enemies = [v for v in frame["tanks"] if v["side"] != side and v["hp"] > 0]
+        for unit in frame["tanks"]:
+            if unit["side"] != side:
+                continue
+            role = unit["role"]
+            stats = roles.setdefault(role, {"first_tower_fire": None, "tower_fires": 0,
+                                             "other_fires": 0, "deaths": 0, "close_damage": 0.0})
+            previous = previous_hp.get(role, unit["hp"])
+            if previous > 0 and unit["hp"] <= 0:
+                stats["deaths"] += 1
+            if unit["hp"] < previous and any(math.hypot(unit["x"] - e["x"], unit["y"] - e["y"]) <= 4
+                                             for e in enemies):
+                stats["close_damage"] = round(stats["close_damage"] + previous - unit["hp"], 1)
+            previous_hp[role] = unit["hp"]
+            if unit["id"] in fired:
+                if towerside_shot(unit, tower):
+                    if stats["first_tower_fire"] is None:
+                        stats["first_tower_fire"] = tick
+                    stats["tower_fires"] += 1
+                else:
+                    stats["other_fires"] += 1
+    return {"first_hit": first_hit, "locks": locks, "roles": roles}
+
+
+def review(session, room_or_id, games=None):
+    if re.fullmatch(r"[a-f\d]{32}", room_or_id):
+        match_id = room_or_id
+    else:
+        rows = request(session, "GET", "/api/team/semifinal/matches").json()["rows"]
+        row = next((r for r in rows if r["room"] == room_or_id), None)
+        if not row or row.get("live") or not row.get("replay"):
+            raise ValueError(f"{room_or_id} 尚无已结算系列回放")
+        match_id = row["id"]
+    detail = request(session, "GET", "/api/team/semifinal/matches/" + match_id).json()
+    report = {"match": detail["match"], "rounds": []}
+    for info in detail["rounds"]:
+        game = info["game"]
+        if games and game not in games:
+            continue
+        summary = dict(info)
+        if info.get("replay"):
+            try:
+                records = load_game(session, match_id, game)
+                summary["red"] = attack_stats(records, 0)
+                summary["blue"] = attack_stats(records, 1)
+            except (OSError, RuntimeError, websocket.WebSocketException) as exc:
+                summary["replay_error"] = str(exc)
+        report["rounds"].append(summary)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("room_or_id")
+    parser.add_argument("games", type=int, nargs="*")
+    args = parser.parse_args()
+    print(json.dumps(review(connect(), args.room_or_id, args.games), ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

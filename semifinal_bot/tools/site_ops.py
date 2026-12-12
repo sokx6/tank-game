@@ -131,6 +131,14 @@ def main() -> None:
         state = board["challenge"]
         if state["current"] or any(team in state["locked"] for team in (own["team_id"], args.opponent)):
             raise SystemExit("当前已有对局或队伍已锁定")
+        quota = state["quota"]
+        opponent_key = str(args.opponent)
+        if not state["enabled"] or args.opponent not in state["ready"]:
+            raise SystemExit("积分挑战暂不可用或对手未准备")
+        if quota["used"] >= quota["limit"] or quota["pairs"].get(opponent_key, 0) >= quota["pair_limit"]:
+            raise SystemExit("已用完今日挑战额度或同一对手额度")
+        if quota["cooldown"] > 0 or quota["opponents"].get(opponent_key, 0) > 0:
+            raise SystemExit("挑战仍在冷却中")
         response = request(session, "POST", "/api/team/rehearsal/challenges", json={"defender": args.opponent})
     elif args.action == "self-play":
         response = request(session, "POST", PRACTICE + "/self-play", json={

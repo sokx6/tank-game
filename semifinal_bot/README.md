@@ -71,11 +71,23 @@ python -X utf8 semifinal_bot/tools/site_ops.py cancel <请求编号>
 python -X utf8 semifinal_bot/tools/site_ops.py pve <提交编号> <地图编号>
 python -X utf8 semifinal_bot/tools/site_ops.py rankings
 python -X utf8 semifinal_bot/tools/site_ops.py challenge <本队日常出战提交编号> <对手队伍编号>
+python -X utf8 semifinal_bot/tools/review_ranked.py <已结算的房间码或32位比赛ID>
 python -X utf8 semifinal_bot/tools/tower_timeline.py <回放链接中的32位比赛ID> 1 2
 python -X utf8 semifinal_bot/tools/compare_replay_opening.py <比赛ID> v16 v20 --games 1 3 6
 ```
 
 时间线工具依赖 `websocket-client`。局号从 1 开始。每次连接一个官方播放器，只汇总事件。同一护盾结束后仍未观察到塔掉血时，对应间隔为 `null`。
+
+逐组复盘工具可在房间码后指定小局号，如 `review_ranked.py CXR8QR 1 5`。输出按当局红蓝方列出首次伤塔、三次锁血和各车型的首次朝塔开火帧。10 帧等于 1 秒。朝塔开火按实际开火事件、射程和炮口朝向估算。近距离掉血统计的是 4 格内有敌车时的血量损失。逐帧回放暂不可读时工具会重试，将仍缺少的局号和错误保留在结果中。
+
+V47 起可以从一组已知房间启动逐组迭代。在仓库根目录执行以下命令，两个占位符分别替换为房间码和实际日常出战提交。恢复已有运行时可以省略参数。
+
+```powershell
+python -u -X utf8 semifinal_bot/tools/iterate_ranked.py --after <房间码> --submission <当前提交编号>
+Get-Content .local/semifinal/ranked-iterations/events.jsonl -Encoding utf8 -Tail 10 -Wait
+```
+
+每组结算后，程序保存各局的攻塔与受压统计，重新学习突击进场路线和三车锁血前后的射击站位，并将改变的路线、站位条目数写进日志。若学习结果没有改变实际动作选项，程序结束并报告需要手动修改 C++。新版本各自编译打包，官网 SHA-256 和日常版本核验均通过后才发起下一组。候选对手须排名更高、有近期胜例且额度可用。完整报告保存在 `.local/semifinal/ranked-iterations/<比赛ID>.json`。在该目录创建空文件 `stop` 可阻止后续自动发起，已经入队的系列由官网结算。
 
 有挑战排队期间切换过版本时，可以用开场比对工具核对归属。先编译要比较的版本。工具用已下载的官方示例引擎重放开局，到双方可能接触时截止，输出各候选与线上轨迹的平均及最大位置误差，单位为格。多个候选的开局完全一致时，需要结合其他地图或服务器回执辨别。
 
