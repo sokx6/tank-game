@@ -6,7 +6,7 @@ import json
 import os
 import re
 import shutil
-import sys
+import subprocess
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -89,6 +89,31 @@ def candidates(board, matches, own):
         gain = expected * sum(estimate["win"]) / 2 + (1 - expected) * sum(estimate["loss"]) / 2
         pool.append((gain, expected, row))
     return [row for _, _, row in sorted(pool, key=lambda entry: entry[:2], reverse=True)]
+
+
+def archive_winner(state, match, history):
+    if match["result"] != "win" or state.get("room") != match["room"]:
+        return
+    score = match["score"]
+    prior = next((r for r in history if r["opponent"] == match["opponent"]
+                  and r["finished_at"] < match["finished_at"]), None)
+    if score[0] - score[1] < 3 and (not prior or prior.get("result") != "loss"):
+        return
+    repo = BOT.parent
+    path = (BOT / state["version"]).relative_to(repo).as_posix()
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+    if git("branch", "--show-current") != "main":
+        return
+    subject = f"Record {state['version']} after ranked win in {match['room']}"
+    if not git("ls-tree", "--name-only", "HEAD", "--", path):
+        git("add", "--", path)
+        git("commit", "--only", "-m", subject, "--", path)
+    if git("log", "-1", "--format=%s", "--", path) != subject:
+        return
+    revision = git("log", "-1", "--format=%H", "--", path)
+    git("push", "origin", revision + ":refs/heads/main")
+    event("pushed", version=state["version"], commit=revision[:10], room=match["room"])
 
 
 def prepare(state, match, session):
@@ -188,6 +213,7 @@ def step(session, state):
         if previous.get("result") not in ("win", "draw", "loss"):
             raise ValueError(f"{previous['room']} 异常结算，需要查看官网原因")
         if previous["finished_at"] > state["reviewed_until"]:
+            archive_winner(state, previous, finished)
             return 0 if prepare(state, previous, session) else 25
     if own["rank"] <= 5 and not state.get("room"):
         event("top_five", rank=own["rank"], rating=own["rating"], submission=state["submission"])
@@ -239,6 +265,7 @@ def main():
                      "version": row["entrypoint"].split("/")[0], "submission": row["id"],
                      "room": args.after, "reviewed_until": 0}
             save(path, state)
+        event("worker_started", version=state["version"], submission=state["submission"], room=state.get("room"))
         while not (LOCAL / "stop").exists():
             try:
                 delay = step(session, state)
