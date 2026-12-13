@@ -41,6 +41,12 @@ def request(session: requests.Session, method: str, path: str, **kwargs) -> requ
     return response
 
 
+def get_json(session: requests.Session, path: str):
+    response = session.get(BASE + path, timeout=25)
+    response.raise_for_status()
+    return response.json()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)

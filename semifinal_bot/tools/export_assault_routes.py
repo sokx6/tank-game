@@ -12,13 +12,48 @@ STRIDE = 4
 MAX_TICK = 128
 
 
+def near_tower_damage(unit, tower, tick, damage_ticks):
+    # A shot aimed through a defender or a supply station can still look like a tower shot.
+    # Require tower HP loss near the arrival time. Other simultaneous hits remain ambiguous.
+    angle = math.radians(unit["turret_heading"])
+    dx, dy = tower["x"] - unit["x"], tower["y"] - unit["y"]
+    cross = dx * math.sin(angle) - dy * math.cos(angle)
+    if abs(cross) > 1.35:
+        return False
+    entry = dx * math.cos(angle) + dy * math.sin(angle) - math.sqrt(1.35**2 - cross**2)
+    arrival = tick + max(0, math.ceil((entry - 0.5) / 1.2) - 1)
+    return any(t in damage_ticks for t in range(max(tick, arrival - 1), arrival + 2))
+
+
+def symmetric_map(field):
+    starts = [s for s in field["spawns"] if s["side"] == 0]
+    ends = [s for s in field["spawns"] if s["side"] == 1]
+    rotated = starts[1]["y"] != ends[1]["y"]
+    width, height = field["width"], field["height"]
+    for group in ("walls", "voids"):
+        for x, y, w, h in field[group]:
+            if [width - x - w, height - y - h if rotated else y, w, h] not in field[group]:
+                return None
+    return rotated
+
+
 def routes(records):
     if not records or not records[0].get("ranked") or not records[-1]["frame"].get("result"):
         return
     field = records[0]["map"]
+    mirror = symmetric_map(field)
     for side in (0, 1):
         points, shots = [], []
-        opened_at = None
+        damage_ticks = set()
+        previous = 300
+        for record in records:
+            frame = record["frame"]
+            if frame["tick"] > MAX_TICK + 11:
+                break
+            hp = frame["towers"][1 - side]["hp"]
+            if hp < previous:
+                damage_ticks.add(frame["tick"])
+            previous = hp
         last_tick = -1
         for record in records:
             frame = record["frame"]
@@ -32,18 +67,21 @@ def routes(records):
             if unit["hp"] <= 0:
                 break
             tower = frame["towers"][1 - side]
-            if opened_at is None and tower["hp"] < 300:
-                opened_at = tick
             if tick % STRIDE == 0:
                 if len(points) != tick // STRIDE:
                     break
                 points.append((unit["x"], unit["y"]))
             if any(fx[0] == "fire" and len(fx) > 4 and fx[4] == unit["id"] for fx in frame["fx"]):
-                if towerside_shot(unit, tower):
+                if towerside_shot(unit, tower) and near_tower_damage(unit, tower, tick, damage_ticks):
                     shots.append(tick)
             if shots and shots[-1] >= shots[0] + 14:
-                if opened_at is not None and opened_at <= tick:
-                    yield (field["name"], side), shots[0] + 0.4 * (tick - shots[0]), points
+                score = shots[0] + 0.4 * (tick - shots[0])
+                if records[-1]["frame"]["result"]["winner"] != side:
+                    score += 5
+                yield (field["name"], side), score, points
+                if mirror is not None:
+                    reflected = [(field["width"] - x, field["height"] - y if mirror else y) for x, y in points]
+                    yield (field["name"], 1 - side), score + 0.5, reflected
                 break
 
 

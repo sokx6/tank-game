@@ -11,7 +11,7 @@ from tempfile import NamedTemporaryFile
 import websocket
 
 from export_siege_openings import towerside_shot
-from site_ops import ROOT, connect, request
+from site_ops import ROOT, connect, get_json
 from tower_timeline import player_frames
 
 
@@ -40,6 +40,49 @@ def load_game(session, match_id, game):
         json.dump(records, tmp, ensure_ascii=False, separators=(",", ":"))
     Path(tmp.name).replace(path)
     return records
+
+
+def scout_pressure(records, side):
+    events = []
+    previous = {}
+    last_tick = -1
+    for record in records:
+        frame = record["frame"]
+        tick = frame["tick"]
+        if tick <= last_tick:
+            continue
+        last_tick = tick
+        units = {unit["id"]: unit for unit in frame["tanks"]}
+        scout = next((unit for unit in units.values() if unit["side"] == side and unit["role"] == "scout"), None)
+        if scout and any(fx[0] == "fire" and len(fx) > 4 and fx[4] == scout["id"] for fx in frame["fx"]):
+            angle = math.radians(scout["turret_heading"])
+            targets = []
+            for target in units.values():
+                if target["side"] == side or previous.get(target["id"], target)["hp"] <= 0:
+                    continue
+                offset_x = target["x"] - scout["x"]
+                offset_y = target["y"] - scout["y"]
+                distance = math.hypot(offset_x, offset_y)
+                along = offset_x * math.cos(angle) + offset_y * math.sin(angle)
+                across = abs(offset_x * math.sin(angle) - offset_y * math.cos(angle))
+                if distance <= 2.12 and 0 < along <= 2.12 and across <= 0.42:
+                    targets.append((distance, target["id"]))
+            if targets:
+                distance, target_id = min(targets)
+                target = units[target_id]
+                loss = previous.get(target_id, target)["hp"] - target["hp"]
+                hit = any(fx[0] in ("hit", "kill") and fx[1] == target["side"] and
+                          math.hypot(fx[2] - target["x"], fx[3] - target["y"]) < 0.1 for fx in frame["fx"])
+                if hit and loss > 0 and target["role"] != "scout":
+                    if not events or events[-1]["target"] != target["role"] or tick - events[-1]["end"] > 17:
+                        events.append({"target": target["role"], "start": tick, "hits": 0, "min_gap": 2.12})
+                    current = events[-1]
+                    current["end"] = tick
+                    current["hits"] += 1
+                    current["min_gap"] = min(current["min_gap"], round(distance, 2))
+                    current["remaining_hp"] = target["hp"]
+        previous = units
+    return events
 
 
 def attack_stats(records, side):
@@ -77,22 +120,29 @@ def attack_stats(records, side):
                 if towerside_shot(unit, tower):
                     if stats["first_tower_fire"] is None:
                         stats["first_tower_fire"] = tick
+                    stats["last_tower_fire"] = tick
                     stats["tower_fires"] += 1
                 else:
                     stats["other_fires"] += 1
-    return {"first_hit": first_hit, "locks": locks, "roles": roles}
+    for role, stats in roles.items():
+        if role == "scout":
+            continue
+        if "last_tower_fire" in stats:
+            stats["final_silence_ticks"] = previous_tick - stats["last_tower_fire"]
+    return {"first_hit": first_hit, "locks": locks, "roles": roles,
+            "scout_close_hit_estimates": scout_pressure(records, side)}
 
 
 def review(session, room_or_id, games=None):
     if re.fullmatch(r"[a-f\d]{32}", room_or_id):
         match_id = room_or_id
     else:
-        rows = request(session, "GET", "/api/team/semifinal/matches").json()["rows"]
+        rows = get_json(session, "/api/team/semifinal/matches")["rows"]
         row = next((r for r in rows if r["room"] == room_or_id), None)
         if not row or row.get("live") or not row.get("replay"):
             raise ValueError(f"{room_or_id} 尚无已结算系列回放")
         match_id = row["id"]
-    detail = request(session, "GET", "/api/team/semifinal/matches/" + match_id).json()
+    detail = get_json(session, "/api/team/semifinal/matches/" + match_id)
     report = {"match": detail["match"], "rounds": []}
     for info in detail["rounds"]:
         game = info["game"]
