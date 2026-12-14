@@ -104,6 +104,7 @@ def next_candidate(version, games, team, draft=None):
 def replay_candidate(version, report):
     """Compare different ways out of the actual lost phase before uploading."""
     from entry_pressure import screen as early_pressure
+    from mirrored_openings import apply_mirrors
     from probe_phase_routes import screen
     from recover_opening import relieve
     from trace_recovery import recover
@@ -121,6 +122,9 @@ def replay_candidate(version, report):
     if not changes:
         changes = early_pressure(report, version, name)
         procedure = "pressure"
+    if not changes:
+        changes = apply_mirrors(report, version, name)
+        procedure = "mirrors"
     if not changes:
         changes = screen(report, version, name)
         procedure = "volley"

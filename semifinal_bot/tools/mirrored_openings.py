@@ -161,6 +161,25 @@ def compare(report, base, workers=16):
     return current, changes, cases
 
 
+def apply_mirrors(report, base, version, *, workers=16, create=False):
+    """Update a fresh copy only after a held-out improvement."""
+    lanes, changes, cases = compare(report, base, workers)
+    if not changes:
+        return []
+    if create:
+        copy_version(BOT/base, BOT/version)
+    header = Path("data/team_lanes.hpp")
+    if (BOT/version/header).read_bytes() != (BOT/base/header).read_bytes():
+        raise ValueError("Opening table has already changed")
+    export(lanes, BOT/version/header)
+    if (BOT/version/header).read_bytes() == (BOT/base/header).read_bytes():
+        raise ValueError("Selected the existing opening table")
+    for kind, data in [("lanes",list(lanes.values())),("changes",changes),("mirrors",cases)]:
+        with (RESULTS/f"{version}-{kind}.json").open("x",encoding="utf8") as dst:
+            json.dump(data,dst,ensure_ascii=False,indent=2)
+    return changes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
@@ -171,16 +190,12 @@ def main():
     if (not all(re.fullmatch(r"v[0-9]+", v) for v in (args.base,args.version)) or
             int(args.version[1:]) <= int(args.base[1:]) or (BOT/args.version).exists()):
         parser.error("Use an existing base and a new higher version")
-    lanes, changes, cases = compare(json.loads(args.report.read_bytes()), args.base, args.workers)
-    if not changes:
+    report = json.loads(args.report.read_bytes())
+    if not apply_mirrors(report, args.base, args.version, workers=args.workers, create=True):
         print("No changes met both checks.")
         return
-    copy_version(BOT/args.base, BOT/args.version)
-    export(lanes, BOT/args.version/"data/team_lanes.hpp")
-    for kind, data in [("lanes",list(lanes.values())),("changes",changes),("mirrors",cases),
-                       ("phases",json.loads((RESULTS/f"{args.base}-phases.json").read_bytes()))]:
-        with (RESULTS/f"{args.version}-{kind}.json").open("x",encoding="utf8") as dst:
-            json.dump(data,dst,ensure_ascii=False,indent=2)
+    with (RESULTS/f"{args.version}-phases.json").open("xb") as dst:
+        dst.write((RESULTS/f"{args.base}-phases.json").read_bytes())
     build(args.version)
 
 
