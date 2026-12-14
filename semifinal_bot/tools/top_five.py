@@ -103,6 +103,7 @@ def next_candidate(version, games, team, draft=None):
 
 def replay_candidate(version, report):
     """Compare different ways out of the actual lost phase before uploading."""
+    from entry_pressure import screen as early_pressure
     from probe_phase_routes import screen
     from recover_opening import relieve
     from trace_recovery import recover
@@ -117,6 +118,9 @@ def replay_candidate(version, report):
     copy_version(folder, BOT / name)
     changes = recover(report, version, name)
     procedure = "replay"
+    if not changes:
+        changes = early_pressure(report, version, name)
+        procedure = "pressure"
     if not changes:
         changes = screen(report, version, name)
         procedure = "volley"
