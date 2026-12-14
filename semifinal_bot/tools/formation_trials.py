@@ -149,8 +149,37 @@ def selected_plan(candidate, current):
     return plan
 
 
-def package(base, version, selected):
-    """Build only manually reviewed rows. Never upload or start a match."""
+def formation_keys(games, limit=2):
+    """Also inspect narrow wins where a siege vehicle was lost."""
+    def order(g):
+        ours = g["us"]
+        return (g["margin"], sum(ours["tower_fires"][1:]), -sum(ours["deaths"][1:]))
+
+    keys = []
+    for g in sorted(games, key=order):
+        key = (g["map"], int(g["color"] == "blue"))
+        if key not in keys and (g["margin"] <= 0 or sum(g["us"]["deaths"][1:])):
+            keys.append(key)
+            if len(keys) == limit:
+                break
+    return keys
+
+
+def recover_formation(report, base, version, workers=16):
+    """Last resort after single-route checks. Only write a tested formation."""
+    keys = formation_keys(report["summary"])
+    if not keys:
+        return []
+    observations = examples(report, fields=[key[0] for key in keys])
+    with (RESULTS/f"{version}-formations.jsonl").open("x", encoding="utf8") as log:
+        for row in compare(base, keys, observations, workers):
+            log.write(json.dumps(row, ensure_ascii=False)+"\n")
+            if row["selected"]:
+                return apply_formations(base, version, [row])
+    return []
+
+
+def apply_formations(base, version, selected, *, create=False):
     if not all(re.fullmatch(r"v[0-9]+", v) for v in (base,version)) or int(version[1:]) <= int(base[1:]):
         raise ValueError("Use an existing base and a higher version")
     current = {(r["map"],r["side"]):r for r in json.loads((RESULTS/f"{base}-lanes.json").read_bytes())}
@@ -164,16 +193,28 @@ def package(base, version, selected):
         changes[key] = dict(key=key, source=plan["source"], base=base,
                             groups=[[stats(row[k])[j] for j in (0,row["selected"])]
                                     for k in ("training","held","controls")])
-    if not changes or (BOT/version).exists() or any(RESULTS.glob(f"{version}-*.json")):
-        raise ValueError("Provide new choices and an unused destination")
-    copy_version(BOT/base, BOT/version)
+    if not changes:
+        raise ValueError("Provide at least one new formation")
+    if create:
+        if (BOT/version).exists() or any(RESULTS.glob(f"{version}-*.json")):
+            raise ValueError("Provide an unused destination")
+        copy_version(BOT/base, BOT/version)
+    elif ((BOT/version/"data/team_lanes.hpp").read_bytes() != (BOT/base/"data/team_lanes.hpp").read_bytes()
+          or (RESULTS/f"{version}-changes.json").exists() or (RESULTS/f"{version}-lanes.json").exists()):
+        raise ValueError("Existing candidate has already changed")
     export(current, BOT/version/"data/team_lanes.hpp")
-    shutil.copyfile(RESULTS/f"{base}-phases.json", RESULTS/f"{version}-phases.json")
     for label, data in (("lanes",current),("changes",changes)):
         with (RESULTS/f"{version}-{label}.json").open("x",encoding="utf8") as out:
             json.dump(list(data.values()),out,ensure_ascii=False,indent=2)
-    build(version)
     return list(changes.values())
+
+
+def package(base, version, selected):
+    """Build manually reviewed rows. Never upload or start a match."""
+    changes = apply_formations(base, version, selected, create=True)
+    shutil.copyfile(RESULTS/f"{base}-phases.json", RESULTS/f"{version}-phases.json")
+    build(version)
+    return changes
 
 
 def main():

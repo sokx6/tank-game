@@ -8,6 +8,16 @@ from tempfile import TemporaryDirectory
 
 from learn_openings import book, export, sample, representative_lanes, traffic_cost
 from search_team_lanes import BOT, CACHE, RESULTS, RIVALS, MAPS, Arena, build_native, build_trial, trial
+from formation_trials import CONTROLS, stats
+
+
+def checked_choice(training, controls):
+    """Require a meaningful gain and preserve results against newer policies."""
+    baseline = controls[0]
+    accepted = [i for i, result in controls.items() if i and
+                training[i][0] > training[0][0] and training[i][1] >= training[0][1] and
+                result[0] >= baseline[0] and result[1] >= baseline[1]-5]
+    return max(accepted, key=lambda i: (controls[i], training[i]), default=0)
 
 
 def relieve(report, base, version, workers=20):
@@ -55,7 +65,7 @@ def relieve(report, base, version, workers=20):
             break
     if not plans:
         return []
-    for v in RIVALS:
+    for v in (*RIVALS, *CONTROLS):
         build_native(v)
     with TemporaryDirectory(dir=RESULTS) as tmp:
         name = build_trial(version, Path(tmp))
@@ -68,12 +78,24 @@ def relieve(report, base, version, workers=20):
                     jobs.append((name, index, side, j, lane, "lane-observed", dict(opposite, source="recent")))
         with ProcessPoolExecutor(max_workers=workers) as executor:
             games = list(executor.map(trial, jobs))
+            holdout_jobs = []
+            for (index, side), (entries, _, _) in plans.items():
+                train = stats([g for g in games if (g["index"], g["side"]) == (index, side)])
+                better = [i for i in range(1, len(entries))
+                          if train[i][0] > train[0][0] and train[i][1] >= train[0][1]]
+                if not better:
+                    continue
+                default = dict(map=fields[index], side=1-side, source="native")
+                for j in [0, *sorted(better, key=train.get, reverse=True)[:3]]:
+                    holdout_jobs.extend((name, index, side, j, entries[j], v, default) for v in CONTROLS)
+            checks = list(executor.map(trial, holdout_jobs))
     changes = []
     for (index, side), (entries, enemy, g) in plans.items():
-        def measure(j):
-            rows = [x for x in games if (x["index"], x["side"], x["choice"]) == (index, side, j)]
-            return (sum(x["score"] for x in rows), sum(x["margin"] for x in rows)/len(rows))
-        best = max(range(len(entries)), key=measure)
+        train = stats([r for r in games if (r["index"], r["side"]) == (index, side)])
+        hold = stats([r for r in checks if (r["index"], r["side"]) == (index, side)])
+        if not hold:
+            continue
+        best = checked_choice(train, hold)
         field = fields[index]
         if best == 0:
             continue
@@ -82,9 +104,11 @@ def relieve(report, base, version, workers=20):
             current.pop((field, side), None)
         else:
             current[field, side] = selected
-        changes.append(dict(key=[field, side], source=selected["source"], before=measure(0),
-                            after=measure(best), previous_tower_fires=g["us"]["tower_fires"]))
+        changes.append(dict(key=[field, side], source=selected["source"], before=train[0],
+                            after=train[best], controls=[hold[0],hold[best]],
+                            previous_tower_fires=g["us"]["tower_fires"]))
     (RESULTS / f"{version}-entry-tests.json").write_text(json.dumps(games), encoding="utf8")
+    (RESULTS / f"{version}-entry-checks.json").write_text(json.dumps(checks), encoding="utf8")
     if changes:
         export(current, BOT / version / "data/team_lanes.hpp")
         (RESULTS / f"{version}-lanes.json").write_text(json.dumps(list(current.values())), encoding="utf8")

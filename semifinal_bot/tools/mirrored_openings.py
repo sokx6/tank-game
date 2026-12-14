@@ -52,12 +52,12 @@ def confirmed(rows, winner):
     return candidate[0] > baseline[0] and candidate[1] > baseline[1]
 
 
-def examples(report):
+def examples(report, *, fields=None):
     # Put the last losing games first. Pool earlier demonstrations from
     # different teams without using an opponent ID at competition time.
     result = defaultdict(list)
     latest = report["match"]["id"]
-    keys = {g["map"] for g in report["summary"] if g["margin"] < 0}
+    keys = set(fields) if fields is not None else {g["map"] for g in report["summary"] if g["margin"] < 0}
     paths = sorted(RESULTS.glob("?"*32+".json"), key=lambda p: p.stat().st_mtime, reverse=True)
     for path in paths:
         old = json.loads(path.read_bytes())

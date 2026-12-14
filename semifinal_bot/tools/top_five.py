@@ -143,6 +143,7 @@ def next_candidate(version, games, team, draft=None):
 def replay_candidate(version, report):
     """Compare different ways out of the actual lost phase before uploading."""
     from entry_pressure import screen as early_pressure
+    from formation_trials import recover_formation
     from mirrored_openings import apply_mirrors
     from probe_phase_routes import screen
     from recover_opening import relieve
@@ -170,6 +171,9 @@ def replay_candidate(version, report):
         if not changes:
             changes = relieve(report, version, name)
             procedure = "entry"
+    if not changes:
+        changes = recover_formation(report, version, name)
+        procedure = "formation"
     if changes and procedure != "volley":
         shutil.copyfile(OUTPUT / f"{version}-phases.json", OUTPUT / f"{name}-phases.json")
     if not changes:

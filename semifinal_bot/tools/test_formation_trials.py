@@ -1,6 +1,7 @@
 import unittest
 
-from formation_trials import choose, combinations, selected_plan, shortlist, split_openings
+from formation_trials import choose, combinations, formation_keys, selected_plan, shortlist, split_openings
+from recover_opening import checked_choice
 from trace_recovery import live_opening
 from test_trace_recovery import broadcast
 
@@ -12,6 +13,24 @@ def route(team, x, heavy=5):
 
 
 class FormationTests(unittest.TestCase):
+    def test_training_win_must_hold_against_later_policies(self):
+        training = {0:(5,87.5), 1:(6,125), 2:(6,100)}
+        hold = {0:(10,50), 1:(2,-6.5)}
+        self.assertEqual(checked_choice(training, hold), 0)
+        hold[2] = (10,98)
+        self.assertEqual(checked_choice(training, hold), 2)
+        training[2] = (5,110)
+        self.assertEqual(checked_choice(training, hold), 0)
+
+    def test_formation_review_keeps_sides_and_prioritizes_losses(self):
+        def game(terrain, side, hp, deaths=1):
+            return dict(map=terrain, color=side, margin=hp,
+                        us=dict(deaths=[0,deaths,0], tower_fires=[3,2,6]))
+        wins = [game("a","blue",23), game("a","blue",17), game("b","red",33),
+                game("c","red",11,0)]
+        self.assertEqual(formation_keys(wins), [("a",1),("b",0)])
+        self.assertEqual(formation_keys(wins+[game("a","red",-20)]), [("a",0),("a",1)])
+
     def test_package_checks_the_original_route_and_teams(self):
         old = route("b", 3)
         plan = route("d", 11)
