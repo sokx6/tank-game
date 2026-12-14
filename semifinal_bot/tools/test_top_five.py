@@ -1,12 +1,61 @@
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
 from learn_openings import revise, route_history, track_record, traffic_cost
 from test_ranked_guard import snapshot
-from top_five import options, pending_review, step
+from top_five import options, pending_review, series_history, step
 
 
 class TopFiveTests(unittest.TestCase):
+    def test_tied_rounds_use_the_organizers_damage_tiebreak(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            game = dict(id="b"*32, team_a=34, team_b=80, name_a="one", name_b="two",
+                        score_a=5, score_b=5, games=11, finished_at=1, kind="ranked")
+            path = root/(game["id"]+".json")
+            for winner, expected in ((0, "loss"), (1, "win"), (-1, "draw")):
+                game.update(winner=winner, reason="damage" if winner >= 0 else "draw")
+                path.write_text(json.dumps({"match": game}))
+                self.assertEqual(series_history([], 80, [root])[0]["result"], expected)
+                opposite = {"loss": "win", "win": "loss", "draw": "draw"}
+                self.assertEqual(series_history([], 34, [root])[0]["result"], opposite[expected])
+
+    def test_match_history_deduplicates_and_uses_our_side(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            game = dict(id="a"*32, team_a=34, team_b=80, name_a="red", name_b="blue",
+                        score_a=6, score_b=5, games=11, finished_at=1, kind="ranked")
+            path = root/(game["id"]+".json")
+            path.write_text(json.dumps({"match": game}))
+            rows = series_history([], 80, [root, root])
+            self.assertEqual(len(rows), 1)
+            self.assertEqual((rows[0]["score"], rows[0]["opponent_id"]), ([5, 6], 34))
+            self.assertEqual(series_history(rows, 80, [root]), rows)
+            self.assertEqual(series_history([], 1, [root]), [])
+            game["kind"] = "practice"
+            path.write_text(json.dumps({"match": game}))
+            self.assertEqual(series_history([], 80, [root]), [])
+
+    @patch("top_five.activated")
+    @patch("top_five.log")
+    @patch("top_five.get_json")
+    def test_new_quota_rechecks_version_and_preserves_cap(self, get, log, active):
+        board = snapshot()
+        board["rows"][0].update(rating=1600)
+        board["challenge"]["quota"].update(resets_at=20)
+        st = dict(reviewed=1, room=None, team=80, submission=900, official=[878], reset=10,
+                  across_reset=True, max_new=5, count=2)
+        get.side_effect = [{"rows": []}, board]
+        active.return_value = ({"id": 900}, [])
+        session = Mock()
+        self.assertEqual(step(session, st), 0)
+        self.assertEqual((st["reset"],st["count"],st["max_new"]), (20, 2, 5))
+        active.assert_called_once_with(session, [878])
+        session.post.assert_not_called()
+
     def test_review_backlog_in_settlement_order(self):
         results = [dict(room=r, finished_at=i) for i, r in [(3, "new"), (1, "old"), (2, "first")]]
         st = dict(reviewed=1, room=None, incoming="new")

@@ -40,6 +40,44 @@ def log(event, **fields):
         f.write(line + "\n")
 
 
+def series_history(matches, team, folders):
+    """The website returns only the last page. Add prior reviewed BO11s once."""
+    history = list(matches)
+    ids = {row.get("id") for row in matches}
+    for folder in folders:
+        for path in folder.glob("?" * 32 + ".json"):
+            if path.stem in ids or not re.fullmatch(r"[0-9a-f]{32}", path.stem):
+                continue
+            try:
+                m = json.loads(path.read_bytes())["match"]
+                if (m["id"] != path.stem or m["kind"] != "ranked" or not m["finished_at"]
+                        or team not in (m["team_a"], m["team_b"])):
+                    continue
+                us, them = ("a", "b") if m["team_a"] == team else ("b", "a")
+                a, b = m["score_" + us], m["score_" + them]
+                if not (0 <= min(a, b) <= max(a, b) <= 6 and
+                        a + b <= m["games"] <= 11 and (max(a, b) == 6 or m["games"] == 11)):
+                    continue
+                # A tied BO11 can still have an official winner on vehicle damage.
+                winner = m.get("winner")
+                if a == b:
+                    if winner in (0, 1):
+                        result = "win" if winner == int(us == "b") else "loss"
+                    elif m.get("reason") == "damage":
+                        continue
+                    else:
+                        result = "draw"
+                else:
+                    result = "win" if a > b else "loss"
+                history.append(dict(id=path.stem, kind="ranked", finished_at=m["finished_at"],
+                                    opponent=m["name_" + them], opponent_id=m["team_" + them],
+                                    score=[a, b], result=result))
+                ids.add(path.stem)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    return history
+
+
 def options(board, matches, own):
     """Use only recent competitive series. Prefer series wins and close finishes."""
     pool = []
@@ -51,6 +89,7 @@ def options(board, matches, own):
         except ChallengeBlocked:
             continue
         recent = sorted((m for m in matches if m.get("kind") == "ranked" and m.get("opponent") == row["name"]
+                         and m.get("opponent_id", row["team_id"]) == row["team_id"]
                          and m.get("result") in ("win", "draw", "loss") and m.get("score")),
                         key=lambda m: m.get("finished_at") or 0, reverse=True)[:6]
         if not recent:
@@ -250,10 +289,18 @@ def step(session, st):
         return None
     if st.get("candidate"):
         return 0 if publish(session, st) else 15
+    if st.get("across_reset") and q["resets_at"] > st["reset"] and st["count"] < st["max_new"]:
+        daily, _ = activated(session, st["official"])
+        if daily["id"] != st["submission"]:
+            raise RuntimeError("Daily version was changed externally")
+        st["reset"] = q["resets_at"]
+        log("new_quota", used=q["used"], rank=own["rank"], submission=st["submission"])
+        return 0
     if st["count"] >= st["max_new"] or q["used"] >= q["limit"] or q["resets_at"] != st["reset"]:
         log("limit", used=q["used"], rank=own["rank"])
         return None
-    eligible = options(board, finished, own)
+    history = series_history(finished, st["team"], (OUTPUT, OUTPUT.parent/"ranked-iterations"))
+    eligible = options(board, history, own)
     if not eligible:
         return 45
     daily, _ = activated(session, st["official"])
@@ -281,6 +328,8 @@ def main():
     parser.add_argument("--max-new", type=int, help="New BO11s to initiate after the first review")
     parser.add_argument("--draft", help="Use this unpublished C++ draft for the next reviewed series")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--across-reset", action="store_true",
+                        help="Keep the same start limit across an official daily quota reset")
     parser.add_argument("--phase-review", action="store_true",
                         help="Use full replay phases and test replacements before changing the daily version")
     args = parser.parse_args()
@@ -330,6 +379,7 @@ def main():
             if not (OUTPUT / f"{st['version']}-phases.json").is_file():
                 parser.error("No saved phase choices for the daily version")
             st["phase_review"] = True
+        st["across_reset"] = args.across_reset
         st["pid"] = os.getpid()
         save(path, st)
         while not (CONTROL / "stop").exists():
