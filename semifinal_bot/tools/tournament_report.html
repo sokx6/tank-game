@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>复赛版本对练 · 本地成绩</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172e32;--muted:#566c71;--line:#dbe3df;--teal:#006e62;--orange:#b54710;
+  --soft:#e2f3ee;--paper:#fff;--bg:#f6f8f5;font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;
+  color:var(--ink);background:var(--bg);font-variant-numeric:tabular-nums}
+body,h1,h2,p{margin:0}main{max-width:1380px;margin:auto;padding:24px clamp(16px,4vw,56px) 36px}
+header,.row,.tools,.choices{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding-bottom:20px;border-bottom:1px solid var(--line)}h1{font-size:23px;letter-spacing:.02em}
+h2{font-size:18px}small,.note,label,footer{color:var(--muted);font-size:13px}
+.tools{margin:20px 0}.choices{gap:8px;justify-content:start}
+button,select{font:inherit;color:inherit;cursor:pointer;border:0;background:none;padding:0}
+select{border:1px solid #c9d6d2;border-radius:6px;padding:7px 12px;background:var(--paper);font-size:14px}
+button:focus-visible,select:focus-visible{outline:3px solid #2682ae;outline-offset:1px}
+.tabs{display:flex;background:#e7edea;padding:3px;border-radius:7px;gap:2px}
+.tabs button{border-radius:5px;padding:6px 14px;font-size:14px;color:var(--muted)}
+.tabs [aria-pressed=true]{background:var(--ink);color:white}
+.hero{display:grid;grid-template-columns:1.25fr 1fr 1fr;align-items:center;gap:20px;
+  margin-bottom:20px;padding:20px 26px;color:white;background:#123b3d;border-radius:10px}
+.hero small{display:block;color:#c5ddd9}.hero strong{font-size:clamp(24px,2.6vw,38px);line-height:1.4}
+.hero b{display:block;font-size:20px}.hero .accent{color:#8ce7c8;margin-left:14px}
+.panels{display:grid;grid-template-columns:1.1fr 1fr;gap:20px;align-items:start}
+section{min-width:0;border:1px solid var(--line);border-radius:10px;background:var(--paper);overflow:hidden}
+section>.row{padding:18px 20px 14px}section>.note{padding:12px 20px 16px}
+.scroller{max-height:565px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+table{width:100%;border-spacing:0;white-space:nowrap;font-size:14px}
+th,td{text-align:right;padding:9px 10px}th{position:sticky;top:0;z-index:1;background:#f2f5f3;font-size:13px;font-weight:500;color:var(--muted)}
+th:first-child,td:first-child{text-align:center;padding-left:14px;color:var(--muted)}
+th:nth-child(2),td:nth-child(2){text-align:left}th:last-child,td:last-child{padding-right:18px}
+td button{font-weight:650;min-width:50px;text-align:left}td button:hover{text-decoration:underline}
+tbody tr:nth-child(even){background:#fafbf9}tbody tr:hover{background:#eff4f2}
+tbody tr.a{background:var(--soft)}tbody tr.b{background:#fff0e5}
+.a button,.aText{color:var(--teal)}.b button,.bText{color:var(--orange)}
+.comparison{padding:0 20px 20px}
+.duel{display:grid;grid-template-columns:1fr auto 1fr;gap:12px;align-items:center;text-align:center;
+  background:#f6f8f6;padding:16px 10px;border-radius:7px;margin-bottom:20px}
+.duel select{font-weight:700;font-size:16px}.duel strong{display:block;font-size:24px;white-space:nowrap}
+.duel small{display:block;margin-top:3px}.duel label{display:block}
+.mapLine{display:grid;grid-template-columns:8.8em 1fr 3.6em 3.6em;align-items:center;gap:9px;
+  width:100%;min-height:36px;font-size:13px;text-align:left;padding:0 6px}
+.mapLine span:nth-last-child(-n+2){text-align:right}.mapLine:hover{background:#f3f6f4}
+.mapLine[aria-pressed=true]{background:#ecf4f1}.axis{color:var(--muted);font-size:12px}
+.scale{display:flex;justify-content:space-between}.track{height:24px;position:relative;
+  background:linear-gradient(to right,transparent calc(50% - .5px),#d6deda calc(50% - .5px),#d6deda calc(50% + .5px),transparent calc(50% + .5px))}
+.track:before{content:"";height:1px;background:var(--line);position:absolute;top:50%;width:100%}
+.track i{height:10px;width:10px;position:absolute;top:50%;transform:translate(-50%,-50%);border-radius:50%;background:var(--teal)}
+.track i:last-child{border:2px solid var(--orange);background:white;border-radius:0;transform:translate(-50%,-50%) rotate(45deg)}
+.track .link{height:2px;background:#738889;position:absolute;top:calc(50% - 1px)}
+.mapTitle{margin:16px 0 6px;font-size:15px}.comparison .note{margin-top:10px}
+.legendA:before,.legendB:before{content:"";display:inline-block;width:8px;height:8px;background:var(--teal);border-radius:50%;margin-right:6px}
+.legendB:before{border-radius:0;transform:rotate(45deg);background:white;border:2px solid var(--orange);width:6px;height:6px}
+footer{margin-top:18px}footer p+p{margin-top:5px}.alert{color:var(--orange);font-weight:bold}
+@media(max-width:1080px){.panels{grid-template-columns:1fr}.scroller{max-height:390px}.mapLine{grid-template-columns:10em 1fr 4.5em 4.5em}}
+@media(max-width:640px){main{padding:16px 12px}.hero{grid-template-columns:1fr 1fr;padding:15px;gap:10px}.hero>div:first-child{grid-column:1/-1}
+ .hero b{font-size:16px}.hero strong{font-size:30px}.hero small{font-size:12px}.tabs{width:100%}.tabs button{flex:1;white-space:nowrap;padding:7px 4px;font-size:13px}
+ .tools{margin:13px 0}.tools .choices{width:100%}.tools select{max-width:60%;padding:7px}.tools #map{flex:1}
+ .mapLine{grid-template-columns:8.5em 1fr 3.5em 3.5em;gap:6px;padding:0 2px;font-size:12px}
+ .comparison{padding:0 12px 16px}.duel{gap:5px;padding:12px 4px}.duel select{padding:6px;font-size:14px}
+ .duel strong{font-size:19px}.duel small{font-size:11px}section>.row{padding:15px 12px}
+ th,td{font-size:13px;padding:8px 6px}td button{min-width:35px}.panels{gap:14px}header{gap:5px}h1{font-size:21px}}
+</style>
+<main>
+  <header><h1>复赛版本对练</h1><div class="note" id="status"></div></header>
+  <noscript>请在浏览器中启用 JavaScript 以查看离线成绩。</noscript>
+  <div class="tools">
+    <div class="tabs" role="group" aria-label="参赛版本">
+      <button data-pool="primary" aria-pressed="true">V1–V100</button>
+      <button data-pool="strong" aria-pressed="false">前十互赛</button>
+      <button data-pool="versions" aria-pressed="false">包含 V0</button>
+    </div>
+    <div class="choices">
+      <select id="map" aria-label="地图"><option value="-1">全部地图</option></select>
+      <select id="side" aria-label="阵营"><option value="-1">红蓝双方</option><option value="0">仅红方</option><option value="1">仅蓝方</option></select>
+      <button id="reset" class="note">重置</button>
+    </div>
+  </div>
+  <div class="hero" id="summary" aria-live="polite"></div>
+  <div class="panels">
+    <section>
+      <div class="row"><h2>版本排名</h2>
+        <select id="sort" aria-label="排序方式"><option value="points">按得分率</option><option value="wins">按胜率</option>
+          <option value="hp">按平均塔血差</option><option value="version">按版本号</option></select>
+      </div>
+      <div class="scroller" tabindex="0" aria-label="版本排名表">
+        <table><thead><tr><th>名次</th><th>版本</th><th>胜 / 平 / 负</th><th>胜率</th><th>得分率</th><th>塔血差</th></tr></thead>
+          <tbody id="rankings"></tbody></table>
+      </div>
+      <p class="note" id="tableNote"></p>
+    </section>
+    <section>
+      <div class="row"><h2>直接交手</h2><small id="scope"></small></div>
+      <div class="comparison">
+        <div class="duel">
+          <div><select id="first" class="aText" aria-label="主版本"></select><small>主版本</small></div>
+          <div><strong id="h2h"></strong><small>胜　 平　 负</small></div>
+          <div><select id="second" class="bText" aria-label="比较版本"></select><small>比较版本</small></div>
+        </div>
+        <h2 class="mapTitle">各地图得分率</h2>
+        <div class="mapLine axis"><span>地图</span><div class="scale"><span>0</span><span>50</span><span>100%</span></div>
+          <span class="legendA aText" id="legendA"></span><span class="legendB bText" id="legendB"></span></div>
+        <div id="plot"></div>
+        <p class="note">图中两版分别对战所选范围内的其他版本。点击地图查看该图排名，再点一次返回全部地图。</p>
+      </div>
+    </section>
+  </div>
+  <footer>
+    <p>胜计 1 分，平计 0.5 分，负计 0 分。得分率相同，依次比较平均塔血差、获胜平均帧数。塔血差为己方剩余塔血减对方剩余塔血的平均值。</p>
+    <p>前十互赛固定采用 V1–V100 在全部地图、双方阵营下的综合前十。阵营筛选按各版本自身视角统计，直接交手按主版本视角统计。</p>
+    <p>数据来自官方离线示例引擎。每对版本在同一张图各执红蓝方一次，单图交手只有两局。本地成绩不代表官网排名。</p>
+  </footer>
+</main>
+<script id="raw" type="application/json">__TOURNAMENT_DATA__</script>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+const data=JSON.parse(el('raw').textContent);
+const maps=Object.entries(data.maps);
+const fmt=n=>n.toLocaleString('zh-CN'), percent=n=>Number.isFinite(n)?(n*100).toFixed(2)+'%':'—';
+const number=id=>Number(el(id).value);
+const poolButtons=[...document.querySelectorAll('[data-pool]')];
+const allDone=data.expected===data.games.length;
+el('status').textContent='本地快照　'+fmt(data.games.length)+' / '+fmt(data.expected)+' 局　'+(allDone?'已完成':'临时排名');
+if(!allDone) el('status').classList.add('alert');
+for(const [i,name] of maps) el('map').add(new Option(name,i));
+const empty=()=>({n:0,w:0,d:0,hp:0,t:0});
+function record(s,result,hp,ticks){
+  s.n++; s.hp+=hp;
+  if(result===1){s.w++;s.t+=ticks;}
+  if(result===.5)s.d++;
+}
+const rate=s=>s.n?(s.w+s.d/2)/s.n:-1;
+const win=s=>s.n?s.w/s.n:-1;
+const hp=s=>s.n?s.hp/s.n:-Infinity;
+const duration=s=>s.w?s.t/s.w:Infinity;
+const compare=(a,b)=>rate(b)-rate(a)||hp(b)-hp(a)||duration(a)-duration(b)||a.v-b.v;
+const formatRow=s=>s.w+' / '+s.d+' / '+(s.n-s.w-s.d);
+let pool='primary', rows=[], byVersion=new Map();
+function resetVersions(){
+  const versions=[...data[pool]].sort((a,b)=>a-b);
+  for(const id of ['first','second']){
+    el(id).replaceChildren();
+    for(const v of versions)el(id).add(new Option('V'+v,v));
+  }
+}
+function refresh(resetPair=false){
+  const side=number('side'), m=number('map');
+  byVersion=new Map(data[pool].map(v=>[v,{...empty(),v,maps:maps.map(empty)}]));
+  const detail=(v,k,won,diff,t)=>{
+    const r=byVersion.get(v);
+    record(r.maps[k],won,diff,t);
+    if(m<0||k===m)record(r,won,diff,t);
+  };
+  let matches=0;
+  for(const [a,b,k,w,diff,t] of data.games){
+    if(!byVersion.has(a)||!byVersion.has(b))continue;
+    if(m<0||m===k)matches++;
+    const p=w===null?.5:1-w;
+    if(side!==1)detail(a,k,p,diff,t);
+    if(side!==0)detail(b,k,1-p,-diff,t);
+  }
+  rows=[...byVersion.values()].sort(compare);
+  if(resetPair){resetVersions();el('first').value=rows[0].v;el('second').value=rows[1].v;}
+  const best=rows[0], gap=rate(best)-rate(rows[1]);
+  el('summary').innerHTML=best.n?
+    '<div><small>当前范围 · 得分率第一</small><strong>V'+best.v+'</strong><strong class="accent">'+percent(rate(best))+'</strong></div>'+
+    '<div><small>第一名的胜 / 平 / 负</small><b>'+formatRow(best)+'</b><small>胜率 '+percent(win(best))+'</small></div>'+
+    '<div><small>领先第二名 V'+rows[1].v+'</small><b>'+(rows[1].n?(gap*100).toFixed(2)+' 个百分点':'—')+'</b><small>本次筛选共 '+fmt(matches)+' 局</small></div>':
+    '<div>当前范围还没有已完成的对局。</div>';
+  el('tableNote').textContent='共 '+rows.length+' 个版本。点击版本号设为主版本，右侧可另选对手。';
+  renderRows();renderComparison();
+  document.querySelector('.scroller').scrollTop=0;
+}
+function renderRows(){
+  const sort=el('sort').value;
+  const ordered=[...rows].sort((a,b)=>(sort==='wins'?win(b)-win(a):sort==='hp'?hp(b)-hp(a):sort==='version'?b.v-a.v:0)||compare(a,b));
+  const a=number('first'),b=number('second');
+  el('rankings').innerHTML=ordered.map((s,index)=>
+    '<tr class="'+(s.v===a?'a':s.v===b?'b':'')+'"><td>'+(sort==='version'?rows.indexOf(s)+1:index+1)+'</td>'+
+    '<td><button data-v="'+s.v+'">V'+s.v+'</button></td><td>'+formatRow(s)+'</td>'+
+    '<td>'+(s.n?percent(win(s)):'—')+'</td><td><b>'+(s.n?percent(rate(s)):'—')+'</b></td>'+
+    '<td>'+(s.n?hp(s).toFixed(2):'—')+'</td></tr>').join('');
+}
+function renderComparison(){
+  const a=number('first'), b=number('second'), side=number('side'), m=number('map');
+  const count=empty();
+  for(const [red,blue,k,w] of data.games){
+    const color=red===a&&blue===b?0:blue===a&&red===b?1:-1;
+    if(color<0||(side>=0&&color!==side)||(m>=0&&m!==k))continue;
+    record(count,w===null?.5:Number(color===w),0,0);
+  }
+  el('scope').textContent='V'+a+' 视角 · '+count.n+' 局';
+  el('h2h').textContent=count.n?formatRow(count):'暂无交手';
+  el('legendA').textContent='V'+a;
+  el('legendB').textContent='V'+b;
+  el('plot').replaceChildren();
+  for(const [key,name] of maps){
+    const k=Number(key);
+    const values=[a,b].map(v=>rate(byVersion.get(v).maps[k]));
+    const line=document.createElement('button');
+    line.className='mapLine';line.setAttribute('aria-pressed',String(k===m));
+    line.title='V'+a+' 及 V'+b+' 在该图的得分率';
+    line.innerHTML='<span></span><div class="track"></div><span class="aText"></span><span class="bText"></span>';
+    line.firstChild.textContent=name;
+    const track=line.children[1];
+    if(values.every(x=>x>=0)){
+      const link=document.createElement('div');link.className='link';
+      link.style.left=Math.min(...values)*100+'%';link.style.width=Math.abs(values[0]-values[1])*100+'%';track.append(link);
+    }
+    values.forEach((val,i)=>{
+      const marker=document.createElement('i');marker.hidden=val<0;
+      marker.style.left=val*100+'%';track.append(marker);
+      line.children[i+2].textContent=val<0?'—':(val*100).toFixed(1)+'%';
+    });
+    line.onclick=()=>{el('map').value=m===k?-1:k;refresh();};
+    el('plot').append(line);
+  }
+}
+function selectPool(next){
+  pool=next;
+  for(const button of poolButtons)button.setAttribute('aria-pressed',String(button.dataset.pool===pool));
+  refresh(true);
+}
+for(const button of poolButtons)button.onclick=()=>selectPool(button.dataset.pool);
+el('sort').onchange=()=>{renderRows();document.querySelector('.scroller').scrollTop=0;};
+el('map').onchange=el('side').onchange=()=>refresh();
+function changePair(id){
+  const other=id==='first'?'second':'first';
+  if(number(id)===number(other))el(other).value=rows.find(s=>s.v!==number(id)).v;
+  renderRows();renderComparison();
+}
+for(const id of ['first','second'])el(id).onchange=()=>changePair(id);
+el('rankings').onclick=e=>{
+  const item=e.target.closest('[data-v]');if(!item)return;
+  el('first').value=item.dataset.v;changePair('first');
+};
+el('reset').onclick=()=>{el('map').value=el('side').value=-1;el('sort').value='points';selectPool('primary');};
+selectPool('primary');
+</script>
+</html>

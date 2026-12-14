@@ -7,8 +7,7 @@ import json
 import time
 from pathlib import Path
 
-
-DEFAULT_RUN = Path(__file__).resolve().parents[2] / ".local" / "semifinal" / "tournament-v0-v100-final"
+from local_tournament import NATIVE_RUN as DEFAULT_RUN
 
 
 def render(status: dict, top: int) -> str:

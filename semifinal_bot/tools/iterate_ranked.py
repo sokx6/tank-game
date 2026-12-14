@@ -17,6 +17,7 @@ from build import BUILD, ROOT as BOT, build
 from export_assault_routes import export as export_routes
 from export_volley_stations import export as export_stations
 from review_ranked import CACHE, review
+from site_ops import ChallengeBlocked, start_ranked, top_five_target
 from site_ops import BASE, STANDINGS, SUBMISSIONS, connect
 
 
@@ -69,7 +70,7 @@ def candidates(board, matches, own):
     pool = []
     for row in board["rows"]:
         key = str(row["team_id"])
-        if row["rank"] >= own["rank"] or row["team_id"] in state["locked"] or row["team_id"] not in state["ready"]:
+        if not top_five_target(own, row) or row["team_id"] in state["locked"] or row["team_id"] not in state["ready"]:
             continue
         if quota["pairs"].get(key, 0) >= quota["pair_limit"] or quota["opponents"].get(key, 0):
             continue
@@ -246,7 +247,11 @@ def step(session, state):
     # A passive challenge can arrive while standings and history are being read.
     # The server atomically locks both teams; a busy response consumes no new series.
     rival = options[0]
-    reply = session.post(BASE + "/api/team/rehearsal/challenges", json={"defender": rival["team_id"]}, timeout=30)
+    try:
+        reply, own, rival = start_ranked(session, state["submission"], rival["team_id"])
+    except ChallengeBlocked as exc:
+        event("challenge_skipped", reason=str(exc))
+        return 20
     if reply.status_code in (409, 429):
         return 20
     reply.raise_for_status()

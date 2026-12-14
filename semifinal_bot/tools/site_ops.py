@@ -15,6 +15,49 @@ BASE = "https://tank.dian.org.cn"
 SUBMISSIONS = "/api/team/semifinal/submissions"
 PRACTICE = "/api/team/semifinal/pvp-practice"
 STANDINGS = "/api/team/semifinal/elo?estimates=true"
+RANKED_TARGET = 5
+
+
+class ChallengeBlocked(ValueError):
+    """No request was sent because the latest daily ladder state disallows it."""
+
+
+def top_five_target(own, opponent):
+    return bool(own and opponent and type(own.get("rank")) is int
+                and type(opponent.get("rank")) is int
+                and 1 <= opponent["rank"] <= RANKED_TARGET < own["rank"]
+                and own["team_id"] != opponent["team_id"])
+
+
+def check_challenge(board, team, defender):
+    own = next((r for r in board["rows"] if r["team_id"] == team), None)
+    rival = next((r for r in board["rows"] if r["team_id"] == defender), None)
+    if not top_five_target(own, rival):
+        raise ChallengeBlocked("只挑战当前第 1～5 名，本队进入前五后停止")
+    state = board["challenge"]
+    if state["current"] or any(t in state["locked"] for t in (team, defender)):
+        raise ChallengeBlocked("当前已有对局或队伍已锁定")
+    quota = state["quota"]
+    key = str(defender)
+    if not state["enabled"] or defender not in state["ready"]:
+        raise ChallengeBlocked("积分挑战暂不可用或对手未准备")
+    if quota["used"] >= quota["limit"] or quota["pairs"].get(key, 0) >= quota["pair_limit"]:
+        raise ChallengeBlocked("已用完今日挑战额度或同一对手额度")
+    if quota["cooldown"] > 0 or quota["opponents"].get(key, 0) > 0:
+        raise ChallengeBlocked("挑战仍在冷却中")
+    return own, rival
+
+
+def start_ranked(session, submission, defender):
+    """Always fetch fresh standings last. A previously selected opponent may now be sixth."""
+    team = get_json(session, "/api/me")["user"]["id"]
+    rows = get_json(session, SUBMISSIONS)["rows"]
+    active = [r["id"] for r in rows if r.get("practice_activated_at")]
+    if active != [submission]:
+        raise ChallengeBlocked("指定版本与官网当前日常出战提交不一致")
+    own, rival = check_challenge(get_json(session, STANDINGS), team, defender)
+    response = session.post(BASE + "/api/team/rehearsal/challenges", json={"defender": defender}, timeout=30)
+    return response, own, rival
 
 
 def connect() -> requests.Session:
@@ -55,7 +98,7 @@ def main() -> None:
     pve = commands.add_parser("pve", help="创建单局官方人机房，进房后由房主开始")
     pve.add_argument("submission", type=int)
     pve.add_argument("map", type=int, choices=range(10))
-    ranked = commands.add_parser("challenge", help="用指定日常出战提交向排名更高的队伍发起一场积分挑战")
+    ranked = commands.add_parser("challenge", help="用指定日常出战提交向当前前五发起一场积分挑战")
     ranked.add_argument("submission", type=int)
     ranked.add_argument("opponent", type=int)
     commands.add_parser("opponents", help="列出可邀请的队伍")
@@ -124,28 +167,12 @@ def main() -> None:
             "control": "strategy", "submission_id": args.submission,
         })
     elif args.action == "challenge":
-        rows = request(session, "GET", SUBMISSIONS).json()["rows"]
-        active = next((row for row in rows if row.get("practice_activated_at")), None)
-        if not active or active["id"] != args.submission:
-            raise SystemExit("指定版本与官网当前日常出战提交不一致")
-        board = request(session, "GET", STANDINGS).json()
-        team_id = request(session, "GET", "/api/me").json()["user"]["id"]
-        own = next((row for row in board["rows"] if row["team_id"] == team_id), None)
-        opponent = next((row for row in board["rows"] if row["team_id"] == args.opponent), None)
-        if not own or not opponent or opponent["rank"] >= own["rank"]:
-            raise SystemExit("对手须在当前日常积分榜排在本队前方")
-        state = board["challenge"]
-        if state["current"] or any(team in state["locked"] for team in (own["team_id"], args.opponent)):
-            raise SystemExit("当前已有对局或队伍已锁定")
-        quota = state["quota"]
-        opponent_key = str(args.opponent)
-        if not state["enabled"] or args.opponent not in state["ready"]:
-            raise SystemExit("积分挑战暂不可用或对手未准备")
-        if quota["used"] >= quota["limit"] or quota["pairs"].get(opponent_key, 0) >= quota["pair_limit"]:
-            raise SystemExit("已用完今日挑战额度或同一对手额度")
-        if quota["cooldown"] > 0 or quota["opponents"].get(opponent_key, 0) > 0:
-            raise SystemExit("挑战仍在冷却中")
-        response = request(session, "POST", "/api/team/rehearsal/challenges", json={"defender": args.opponent})
+        try:
+            response, _, _ = start_ranked(session, args.submission, args.opponent)
+        except ChallengeBlocked as exc:
+            raise SystemExit(str(exc)) from exc
+        if not response.ok:
+            raise SystemExit(f"HTTP {response.status_code}: {response.text}")
     elif args.action == "self-play":
         response = request(session, "POST", PRACTICE + "/self-play", json={
             "submission_id": args.id, "other_submission_id": args.other_id,

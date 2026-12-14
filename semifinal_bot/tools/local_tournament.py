@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BOT = ROOT / "semifinal_bot"
 BUILD = ROOT / ".local" / "semifinal" / "build"
 DEFAULT_RUN = ROOT / ".local" / "semifinal" / "tournament-v0-v100"
-NATIVE_RUN = ROOT / ".local" / "semifinal" / "tournament-v0-v100-native"
+NATIVE_RUN = ROOT / ".local" / "semifinal" / "tournament-v0-v100-final"
 MATCH = BOT / "tools" / "local_match.py"
 ENGINE = ROOT / ".local" / "semifinal" / "example" / "arena"
 MAPS = 10
@@ -34,6 +34,24 @@ def available_versions() -> list[str]:
          and (p / "submission.json").is_file()),
         key=lambda name: int(name[1:]),
     )
+
+
+def run_versions(directory: Path) -> list[str]:
+    """A new candidate built during a tournament must not change its schedule."""
+    path = directory / "games.sqlite3"
+    if path.is_file():
+        connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name='meta'").fetchone():
+                row = connection.execute("SELECT value FROM meta WHERE key='configuration'").fetchone()
+                if row:
+                    names = json.loads(row[0])["versions"]
+                    if not all(re.fullmatch(r"v\d+", v) for v in names):
+                        raise ValueError("Invalid stored roster")
+                    return names
+        finally:
+            connection.close()
+    return available_versions()
 
 
 def digest(path: Path) -> str:
@@ -145,12 +163,15 @@ def connect_db(path: Path, config: dict) -> sqlite3.Connection:
     return connection
 
 
-def standings(connection: sqlite3.Connection, versions: list[str]) -> list[dict]:
+def standings(connection: sqlite3.Connection, versions: list[str], *, exclude_map: int | None = None) -> list[dict]:
+    """Rank the selected pool using only matches between pool members."""
     table = {v: {"version": v, "games": 0, "wins": 0, "draws": 0, "losses": 0,
                  "points": 0.0, "tower_difference": 0.0, "win_ticks": 0,
                  "red_games": 0, "blue_games": 0, "maps": [0] * MAPS} for v in versions}
     for red, blue, map_index, winner, red_hp, blue_hp, ticks in connection.execute(
             "SELECT red,blue,map_index,winner,red_hp,blue_hp,ticks FROM games"):
+        if red not in table or blue not in table or map_index == exclude_map:
+            continue
         for side, name, own, other in ((0, red, red_hp, blue_hp), (1, blue, blue_hp, red_hp)):
             row = table[name]
             row["games"] += 1
@@ -225,7 +246,8 @@ def main() -> None:
     if (args.workers < 1 or args.build_workers < 1 or args.status_seconds <= 0 or args.timeout <= 0
             or (args.max_games is not None and args.max_games < 1)):
         parser.error("workers, timeout and max-games must be positive")
-    versions = available_versions()
+    args.run_dir = args.run_dir or (NATIVE_RUN if args.backend == "native" else DEFAULT_RUN)
+    versions = run_versions(args.run_dir)
     if len(versions) < 2:
         parser.error("At least two compiled strategy versions are required")
     if args.backend == "native":
@@ -237,7 +259,6 @@ def main() -> None:
     else:
         game_function = run_game
         executor = concurrent.futures.ThreadPoolExecutor
-    args.run_dir = args.run_dir or (NATIVE_RUN if args.backend == "native" else DEFAULT_RUN)
     config = configuration(versions, args.backend)
     total = len(versions) * (len(versions) - 1) * MAPS
     args.run_dir.mkdir(parents=True, exist_ok=True)
