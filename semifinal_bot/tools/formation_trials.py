@@ -8,12 +8,16 @@ from concurrent.futures import ProcessPoolExecutor
 from collections import defaultdict
 import json
 from pathlib import Path
+import re
+import shutil
 from tempfile import TemporaryDirectory
 
-from learn_openings import ROLES, distinct
+from build import ROOT as BOT, build
+from learn_openings import ROLES, distinct, export
 from mirrored_openings import diverse, examples, quality
 from replay_race import field
 from search_team_lanes import RESULTS, MAPS, build_native, build_trial, trial
+from versioning import copy_version
 
 
 CONTROLS = ("v112", "v122", "v132", "v139", "v147", "v152", "v158", "v161", "v163", "v166")
@@ -121,9 +125,55 @@ def compare(base, keys, observations, workers):
                 selected = choose(a,b,c)
                 print(name,side,"tested",len(plans),"selected",selected,
                       [(values.get(0),values.get(selected)) for values in (a,b,c)],flush=True)
-                yield dict(key=[name,side], selected=selected, plans=plans, training=rows,
+                yield dict(base=base, key=[name,side], selected=selected, plans=plans, training=rows,
                            held=held, controls=controls,
                            teams=[[r["winner"] for r in group] for group in (train,test)])
+
+
+def selected_plan(candidate, current):
+    """Refuse an edited decision, a stale baseline, or repeated teams."""
+    key = name, side = tuple(candidate["key"])
+    before = current.get(key, dict(map=name, side=side, source="native"))
+    if candidate["plans"][0]["source"] != before["source"] or (
+            candidate["plans"][0].get("paths") != before.get("paths")):
+        raise ValueError("Opening changed since the experiment")
+    train, held = candidate["teams"]
+    if set(train).intersection(held):
+        raise ValueError("Repeated teams between groups")
+    i = choose(*(stats(candidate[k]) for k in ("training", "held", "controls")))
+    if not i or i != candidate["selected"]:
+        raise ValueError("Candidate did not pass all comparisons")
+    plan = candidate["plans"][i]
+    if (plan["map"],plan["side"]) != key or plan["paths"] == before.get("paths"):
+        raise ValueError("Expected a new route on the selected side")
+    return plan
+
+
+def package(base, version, selected):
+    """Build only manually reviewed rows. Never upload or start a match."""
+    if not all(re.fullmatch(r"v[0-9]+", v) for v in (base,version)) or int(version[1:]) <= int(base[1:]):
+        raise ValueError("Use an existing base and a higher version")
+    current = {(r["map"],r["side"]):r for r in json.loads((RESULTS/f"{base}-lanes.json").read_bytes())}
+    changes = {}
+    for row in selected:
+        key = tuple(row["key"])
+        if row.get("base",base) != base or key in changes:
+            raise ValueError("Mismatched version or repeated map and side")
+        plan = selected_plan(row,current)
+        current[key] = plan
+        changes[key] = dict(key=key, source=plan["source"], base=base,
+                            groups=[[stats(row[k])[j] for j in (0,row["selected"])]
+                                    for k in ("training","held","controls")])
+    if not changes or (BOT/version).exists() or any(RESULTS.glob(f"{version}-*.json")):
+        raise ValueError("Provide new choices and an unused destination")
+    copy_version(BOT/base, BOT/version)
+    export(current, BOT/version/"data/team_lanes.hpp")
+    shutil.copyfile(RESULTS/f"{base}-phases.json", RESULTS/f"{version}-phases.json")
+    for label, data in (("lanes",current),("changes",changes)):
+        with (RESULTS/f"{version}-{label}.json").open("x",encoding="utf8") as out:
+            json.dump(list(data.values()),out,ensure_ascii=False,indent=2)
+    build(version)
+    return list(changes.values())
 
 
 def main():

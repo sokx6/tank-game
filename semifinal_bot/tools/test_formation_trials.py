@@ -1,6 +1,6 @@
 import unittest
 
-from formation_trials import choose, combinations, shortlist, split_openings
+from formation_trials import choose, combinations, selected_plan, shortlist, split_openings
 from trace_recovery import live_opening
 from test_trace_recovery import broadcast
 
@@ -12,6 +12,21 @@ def route(team, x, heavy=5):
 
 
 class FormationTests(unittest.TestCase):
+    def test_package_checks_the_original_route_and_teams(self):
+        old = route("b", 3)
+        plan = route("d", 11)
+        key = ("a", 0)
+        scores = [dict(choice=i, score=i, margin=30*i) for i in (0, 1)]
+        row = dict(key=key, selected=1, plans=[old,plan], training=scores,
+                   held=scores, controls=scores, teams=[["a"],["c"]])
+        self.assertEqual(selected_plan(row, {key:old}), plan)
+        with self.assertRaises(ValueError):
+            selected_plan(row, {key:route("b", 9)})
+        with self.assertRaises(ValueError):
+            selected_plan(dict(row, teams=[["a"],["a"]]), {key:old})
+        with self.assertRaises(ValueError):
+            selected_plan(dict(row, selected=0), {key:old})
+
     def test_map_without_a_route_uses_only_complete_teams(self):
         old = dict(map="a", side=0, source="native")
         choices = list(combinations(old, [route("b", 10)]))
