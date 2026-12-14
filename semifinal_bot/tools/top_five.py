@@ -197,7 +197,7 @@ def activated(session, frozen):
     return daily, rows
 
 
-def publish(session, st):
+def publish(session, st, *, playing=None):
     name = st["candidate"]
     archive = BUILD / f"semifinal-{name}.zip"
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -219,7 +219,14 @@ def publish(session, st):
     if active["id"] != entry["id"]:
         if active["id"] != st["submission"]:
             raise RuntimeError("Daily version changed externally")
-        if (CONTROL / "stop").exists() or get_json(session, STANDINGS)["challenge"]["current"]:
+        current = get_json(session, STANDINGS)["challenge"]["current"]
+        if (CONTROL / "stop").exists():
+            return False
+        if playing is None:
+            if current:
+                return False
+        elif (not current or current.get("code") != playing or current.get("status") != "playing"
+              or playing != st.get("incoming") or playing not in st.get("locked_versions", {})):
             return False
         result = session.put(BASE + SUBMISSIONS + "/practice-active",
                              json={"submission_id": entry["id"]}, timeout=30)
@@ -250,13 +257,22 @@ def step(session, st):
     finished = [m for m in matches if m.get("kind") == "ranked" and m.get("finished_at") and not m.get("live")]
     row = pending_review(finished, st)
     if row is None and state["current"]:
-        code = state["current"]["code"]
+        current = state["current"]
+        code = current["code"]
         if not st["room"]:
             # A settled series may still be absent from the match list.
             # Leave the cursor on the last review until we know the order.
             if st.get("incoming") != code:
                 st["incoming"] = code
                 log("incoming", room=code)
+            # The server freezes a started BO11. If a previous review is
+            # ready, set the next daily version now so repeated challenges
+            # cannot keep the old build for the entire evening.
+            if own["rank"] > 5 and st.get("candidate") and current.get("status") == "playing":
+                versions = st.setdefault("locked_versions", {})
+                versions.setdefault(code, dict(version=st["version"], submission=st["submission"]))
+                save(CONTROL / "state.json", st)
+                publish(session, st, playing=code)
         return 30
     if row is None and (st["room"] or st.get("incoming")):
         return 20
@@ -271,7 +287,9 @@ def step(session, st):
         save(OUTPUT / (row["id"] + ".json"), dict(team=st["team"], summary=games, **report))
         if row["room"] == st.get("incoming"):
             st.pop("incoming")
-        log("reviewed", version=st["version"], room=row["room"], score=row["score"],
+        locked = st.get("locked_versions", {}).get(row["room"], st)
+        log("reviewed", version=locked["version"], submission=locked["submission"],
+            room=row["room"], score=row["score"],
             opponent=row["opponent"], rank=own["rank"], rating=own["rating"], used=q["used"])
         if own["rank"] <= 5:
             st.update(reviewed=row["finished_at"], room=None)
@@ -287,6 +305,7 @@ def step(session, st):
             phase_choices = OUTPUT / f"{base}-phases.json"
             if phase_choices.is_file():
                 shutil.copyfile(phase_choices, OUTPUT / f"{candidate}-phases.json")
+        st.get("locked_versions", {}).pop(row["room"], None)
         st.update(reviewed=row["finished_at"], room=None, candidate=candidate)
         return 0
     if own["rank"] <= 5:

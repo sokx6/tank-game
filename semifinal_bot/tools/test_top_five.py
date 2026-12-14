@@ -10,6 +10,49 @@ from top_five import options, pending_review, series_history, step
 
 
 class TopFiveTests(unittest.TestCase):
+    @patch("top_five.publish")
+    @patch("top_five.save")
+    @patch("top_five.log")
+    @patch("top_five.get_json")
+    def test_next_daily_version_waits_for_started_incoming_series(self, get, log, save, publish):
+        board = snapshot()
+        board["rows"][0].update(rating=1590)
+        room = board["challenge"]["current"] = {"code": "other", "status": "queued"}
+        st = dict(room=None, team=80, reviewed=3, version="v211", submission=1116,
+                  candidate="v213")
+        get.side_effect = [{"rows": []}, board]*2
+        session = Mock()
+        self.assertEqual(step(session, st), 30)
+        publish.assert_not_called()
+        room["status"] = "playing"
+        self.assertEqual(step(session, st), 30)
+        self.assertEqual(st["locked_versions"]["other"], dict(version="v211", submission=1116))
+        save.assert_called_once()
+        publish.assert_called_once_with(session, st, playing="other")
+        session.post.assert_not_called()
+
+    @patch("top_five.replay_candidate", return_value="v216")
+    @patch("top_five.show", return_value=[])
+    @patch("top_five.review", return_value={"rounds": [{"red": {}, "blue": {}}]})
+    @patch("top_five.save")
+    @patch("top_five.log")
+    @patch("top_five.get_json")
+    def test_review_uses_locked_version_and_updates_current_source(self, get, log, save, review, show, pick):
+        board = snapshot()
+        board["rows"][0].update(rating=1600)
+        st = dict(room=None, team=80, reviewed=3, version="v215", submission=1120,
+                  phase_review=True, incoming="other",
+                  locked_versions={"other": dict(version="v211", submission=1116)})
+        game = dict(room="other", id="a"*32, kind="ranked", opponent="rival",
+                    finished_at=4, result="win", score=[6, 4])
+        get.side_effect = [{"rows":[game]}, board]
+        self.assertEqual(step(Mock(), st), 0)
+        self.assertEqual(log.call_args.kwargs["version"], "v211")
+        self.assertEqual(log.call_args.kwargs["submission"], 1116)
+        self.assertEqual(pick.call_args.args[0], "v215")
+        self.assertEqual(st["candidate"], "v216")
+        self.assertEqual(st["locked_versions"], {})
+
     def test_tied_rounds_use_the_organizers_damage_tiebreak(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
