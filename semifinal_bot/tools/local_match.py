@@ -22,6 +22,7 @@ class ProcessPlayer:
         self.process = subprocess.Popen(
             [str(executable)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, encoding="utf-8", bufsize=1,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         self.revision = None
         self.times: list[float] = []
@@ -55,9 +56,21 @@ class ProcessPlayer:
         return validate_actions(actions, allowed)
 
     def close(self) -> None:
-        if self.process.stdin:
-            self.process.stdin.close()
-        self.process.wait(timeout=10)
+        try:
+            if self.process.stdin:
+                try:
+                    self.process.stdin.close()
+                except BrokenPipeError:
+                    pass
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=10)
+                raise
+        finally:
+            if self.process.stdout:
+                self.process.stdout.close()
 
 
 def main() -> None:
