@@ -105,6 +105,7 @@ def replay_candidate(version, report):
     """Compare different ways out of the actual lost phase before uploading."""
     from probe_phase_routes import screen
     from recover_opening import relieve
+    from trace_recovery import recover
 
     folder = BOT / version
     phase_table = Path("data/phase_routes.hpp")
@@ -114,13 +115,16 @@ def replay_candidate(version, report):
     n = max(int(p.name[1:]) for p in BOT.iterdir() if p.is_dir() and re.fullmatch(r"v\d+", p.name)) + 1
     name = f"v{n}"
     copy_version(folder, BOT / name)
-    changes = screen(report, version, name)
-    procedure = "volley"
+    changes = recover(report, version, name)
+    procedure = "replay"
     if not changes:
-        changes = relieve(report, version, name)
-        procedure = "entry"
-        if changes:
-            shutil.copyfile(OUTPUT / f"{version}-phases.json", OUTPUT / f"{name}-phases.json")
+        changes = screen(report, version, name)
+        procedure = "volley"
+        if not changes:
+            changes = relieve(report, version, name)
+            procedure = "entry"
+    if changes and procedure != "volley":
+        shutil.copyfile(OUTPUT / f"{version}-phases.json", OUTPUT / f"{name}-phases.json")
     if not changes:
         # Keep the source unchanged if the local trials are inconclusive.
         # The caller can inspect the maps and provide a hand-edited draft.
