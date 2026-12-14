@@ -1,0 +1,262 @@
+"""Review settled BO11s and adapt three-vehicle routes for the daily top five."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+import requests
+
+from build import BUILD, ROOT as BOT, build
+from learn_openings import book, export, revise
+from review_ranked import CACHE, review
+from series_report import OUTPUT, show
+from site_ops import (BASE, STANDINGS, SUBMISSIONS, ChallengeBlocked, check_challenge,
+                      connect, get_json, start_ranked, top_five_target)
+from versioning import copy_version
+
+
+MATCHES = "/api/team/semifinal/matches"
+CONTROL = OUTPUT / "top-five"
+
+
+def save(path, data):
+    scratch = path.with_suffix(".part")
+    scratch.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
+    scratch.replace(path)
+
+
+def log(event, **fields):
+    record = dict(at=time.strftime("%Y-%m-%d %H:%M:%S"), event=event, **fields)
+    line = json.dumps(record, ensure_ascii=False)
+    print(line, flush=True)
+    with (CONTROL / "events.jsonl").open("a", encoding="utf8") as f:
+        f.write(line + "\n")
+
+
+def options(board, matches, own):
+    """Use only recent competitive series. Prefer series wins and close finishes."""
+    pool = []
+    for row in board["rows"]:
+        if not top_five_target(own, row):
+            continue
+        try:
+            check_challenge(board, own["team_id"], row["team_id"])
+        except ChallengeBlocked:
+            continue
+        recent = [m for m in matches if m.get("kind") == "ranked" and m.get("opponent") == row["name"]
+                  and m.get("result") in ("win", "draw", "loss") and m.get("score")][:6]
+        if not recent:
+            continue
+        margins = [m["score"][0] - m["score"][1] for m in recent]
+        if max(margins[:3]) < -2 and all(m["result"] != "win" for m in recent):
+            continue
+        if len(margins) >= 2 and max(margins[:2]) <= -4:
+            continue
+        weights = [.7 ** n for n in range(len(recent))]
+        score = sum(w * gap for gap, w in zip(margins, weights)) / sum(weights)
+        won = sum(m["result"] == "win" for m in recent)
+        pool.append((score + won / len(recent), row))
+    return [row for _, row in sorted(pool, key=lambda p: p[0], reverse=True)]
+
+
+def next_candidate(version, games):
+    current = {(v["map"], v["side"]): v for v in json.loads((OUTPUT / f"{version}-lanes.json").read_bytes())}
+    used = {((v["map"], v["side"]), v["source"]) for path in OUTPUT.glob("v*-lanes.json")
+            for v in json.loads(path.read_bytes())}
+    result, changes = revise(book(CACHE), current, games, used)
+    if not changes:
+        raise RuntimeError("No new approach found for this series. Review C++ behavior before continuing.")
+    out = CONTROL / "new_team_lanes.hpp"
+    export(result, out)
+    header = Path("data/team_lanes.hpp")
+    if out.read_bytes() == (BOT / version / header).read_bytes():
+        raise ValueError("No change to compiled routes")
+    n = max(int(p.name[1:]) for p in BOT.iterdir() if p.is_dir() and re.fullmatch(r"v\d+", p.name)) + 1
+    name = f"v{n}"
+    copy_version(BOT / version, BOT / name)
+    (BOT / name / header).write_bytes(out.read_bytes())
+    save(OUTPUT / f"{name}-lanes.json", list(result.values()))
+    save(OUTPUT / f"{name}-changes.json", changes)
+    build(name)
+    log("compiled", version=name, adjusted=[(c["key"], c["role"], c["margin"]) for c in changes])
+    return name
+
+
+def activated(session, frozen):
+    rows = get_json(session, SUBMISSIONS)["rows"]
+    if [r["id"] for r in rows if r["activated_at"]] != frozen:
+        raise RuntimeError("Official submission was changed externally")
+    daily, = [r for r in rows if r["practice_activated_at"]]
+    return daily, rows
+
+
+def publish(session, st):
+    name = st["candidate"]
+    archive = BUILD / f"semifinal-{name}.zip"
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    active, rows = activated(session, st["official"])
+    entry = next((row for row in rows if row["sha256"] == digest), None)
+    if active["id"] != st["submission"] and active != entry:
+        raise RuntimeError("Daily version changed externally")
+    if entry is None:
+        with archive.open("rb") as file:
+            result = session.post(BASE + SUBMISSIONS, timeout=60,
+                                  data={"version": f"zcy-semifinal-{name}-team-lanes",
+                                        "note": "根据日常 BO11 回放调整三车进场协作"},
+                                  files={"file": (archive.name, file, "application/zip")})
+        result.raise_for_status()
+        active, rows = activated(session, st["official"])
+        entry = next(r for r in rows if r["id"] == result.json()["id"])
+    if entry["sha256"] != digest or entry["entrypoint"] != name + "/main.cpp":
+        raise RuntimeError("Submission digest or entrypoint mismatch")
+    if active["id"] != entry["id"]:
+        if active["id"] != st["submission"]:
+            raise RuntimeError("Daily version changed externally")
+        if (CONTROL / "stop").exists() or get_json(session, STANDINGS)["challenge"]["current"]:
+            return False
+        result = session.put(BASE + SUBMISSIONS + "/practice-active",
+                             json={"submission_id": entry["id"]}, timeout=30)
+        result.raise_for_status()
+    actual, _ = activated(session, st["official"])
+    if actual["id"] != entry["id"] or actual["sha256"] != digest:
+        raise RuntimeError("Daily activation not confirmed")
+    st.update(version=name, submission=entry["id"], candidate=None)
+    log("activated", version=name, submission=entry["id"], sha256=digest, official=st["official"])
+    return True
+
+
+def step(session, st):
+    matches = get_json(session, MATCHES)["rows"]
+    board = get_json(session, STANDINGS)
+    own = next(row for row in board["rows"] if row["team_id"] == st["team"])
+    state = board["challenge"]
+    q = state["quota"]
+    st.update(rank=own["rank"], rating=own["rating"], used=q["used"], checked=time.time())
+    if state["current"]:
+        code = state["current"]["code"]
+        if not st["room"]:
+            st["room"] = code
+            log("incoming", room=code)
+        return 30
+    finished = [m for m in matches if m.get("kind") == "ranked" and m.get("finished_at") and not m.get("live")]
+    if st["room"]:
+        row = next((m for m in finished if m["room"] == st["room"]), None)
+        if row is None:
+            return 20
+    else:
+        row = min((m for m in finished if m["finished_at"] > st["reviewed"]),
+                  key=lambda m: m["finished_at"], default=None)
+    if row:
+        if row.get("result") not in ("win", "loss", "draw"):
+            raise RuntimeError("Abnormal series settlement. Check organizer response before retrying.")
+        report = review(session, row["id"])
+        if not report["rounds"] or any("red" not in g or "blue" not in g for g in report["rounds"]):
+            log("replay_pending", room=row["room"])
+            return 30
+        games = show(report, st["team"])
+        save(OUTPUT / (row["id"] + ".json"), dict(team=st["team"], summary=games, **report))
+        log("reviewed", version=st["version"], room=row["room"], score=row["score"],
+            opponent=row["opponent"], rank=own["rank"], rating=own["rating"], used=q["used"])
+        st.update(reviewed=row["finished_at"], room=None)
+        if own["rank"] <= 5:
+            return None
+        st["candidate"] = next_candidate(st.get("candidate") or st["version"], games)
+        return 0
+    if own["rank"] <= 5:
+        return None
+    if st.get("candidate"):
+        return 0 if publish(session, st) else 15
+    if st["count"] >= st["max_new"] or q["used"] >= q["limit"] or q["resets_at"] != st["reset"]:
+        log("limit", used=q["used"], rank=own["rank"])
+        return None
+    eligible = options(board, finished, own)
+    if not eligible:
+        return 45
+    daily, _ = activated(session, st["official"])
+    if daily["id"] != st["submission"]:
+        raise RuntimeError("Daily version was changed externally")
+    if (CONTROL / "stop").exists():
+        return None
+    try:
+        reply, own, other = start_ranked(session, st["submission"], eligible[0]["team_id"])
+    except ChallengeBlocked:
+        return 20
+    if reply.status_code in (409, 429):
+        return 30
+    reply.raise_for_status()
+    st.update(room=reply.json()["code"], count=st["count"]+1)
+    log("queued", room=st["room"], rank=own["rank"], version=st["version"], submission=st["submission"],
+        opponent=other["name"], opponent_rank=other["rank"], rating=own["rating"])
+    return 25
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--after")
+    parser.add_argument("--submission", type=int)
+    parser.add_argument("--max-new", type=int, default=0, help="New BO11s to initiate after the first review")
+    parser.add_argument("--resume", action="store_true")
+    args = parser.parse_args()
+    CONTROL.mkdir(parents=True, exist_ok=True)
+    path = CONTROL / "state.json"
+    with (CONTROL / "lock").open("a+b") as lock, connect() as session:
+        lock.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.resume:
+            st = json.loads(path.read_bytes())
+        else:
+            if not args.after or not args.submission or args.max_new < 0:
+                parser.error("Provide --after and --submission, or --resume")
+            team = get_json(session, "/api/me")["user"]["id"]
+            rows = get_json(session, SUBMISSIONS)["rows"]
+            daily, = [r for r in rows if r["practice_activated_at"]]
+            if daily["id"] != args.submission:
+                raise ValueError("Daily submission mismatch")
+            version = daily["entrypoint"].split("/")[0]
+            if not re.fullmatch(r"v\d+", version) or not (OUTPUT / f"{version}-lanes.json").is_file():
+                raise ValueError("No saved opening choices for this version")
+            local = BUILD / f"semifinal-{version}.zip"
+            if hashlib.sha256(local.read_bytes()).hexdigest() != daily["sha256"]:
+                raise ValueError("Local package differs from daily submission")
+            board = get_json(session, STANDINGS)
+            current = board["challenge"]["current"]
+            last = next(m for m in get_json(session, MATCHES)["rows"] if m.get("kind") == "ranked")
+            if args.after != (current["code"] if current else last["room"]):
+                raise ValueError("Start only at the latest ranked series")
+            st = dict(room=args.after, team=team, version=version, submission=daily["id"], reviewed=0,
+                      official=[r["id"] for r in rows if r["activated_at"]], max_new=args.max_new,
+                      count=0, reset=board["challenge"]["quota"]["resets_at"])
+        st["pid"] = os.getpid()
+        save(path, st)
+        while not (CONTROL / "stop").exists():
+            try:
+                delay = step(session, st)
+            except requests.RequestException as exc:
+                status = exc.response.status_code if exc.response is not None else 0
+                if status and status not in (401, 429) and status < 500:
+                    raise
+                log("check_again", status=status)
+                if status == 401:
+                    session.close()
+                    session = connect()
+                delay = 30
+            save(path, st)
+            if delay is None:
+                break
+            time.sleep(delay)
+        log("stopped", rank=st.get("rank"), submission=st["submission"])
+
+
+if __name__ == "__main__":
+    main()
