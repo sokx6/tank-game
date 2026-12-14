@@ -167,13 +167,17 @@ def track_record(row, role, history):
     return sum(sum(values) / len(values) for values in rivals.values())
 
 
-def revise(rows, current, games, attempted, outcomes=None):
+def revise(rows, current, games, attempted, outcomes=None, *, limit=None):
     """Keep winning openings, choose a visibly different lane for the failing role."""
     result = dict(current)
     changes = []
-    for game in sorted(games, key=lambda g: g["margin"]):
-        if game["margin"] > 0 and (changes or game["margin"] > min(g["margin"] for g in games)):
-            continue
+    ordered = sorted(games, key=lambda g: g["margin"])
+    # Preserve unaffected lanes. Only use the narrowest finish if the entire
+    # series was undefeated, and do not discard draws alongside real losses.
+    failures = [game for game in ordered if game["margin"] < 0]
+    for game in failures or ordered[:1]:
+        if limit is not None and len(changes) >= limit:
+            break
         us, them = game["us"], game["them"]
         key = (game["map"], int(game["color"] == "blue"))
         if key not in rows or any(c["key"] == key for c in changes):

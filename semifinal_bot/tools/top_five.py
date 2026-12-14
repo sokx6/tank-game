@@ -73,7 +73,8 @@ def next_candidate(version, games, team, draft=None):
     current = {(v["map"], v["side"]): v for v in json.loads((OUTPUT / f"{version}-lanes.json").read_bytes())}
     used = {((v["map"], v["side"]), v["source"]) for path in OUTPUT.glob("v*-lanes.json")
             for v in json.loads(path.read_bytes())}
-    result, changes = revise(book(CACHE), current, games, used, observed_outcomes(OUTPUT, team))
+    result, changes = revise(book(CACHE), current, games, used, observed_outcomes(OUTPUT, team),
+                             limit=2)
     if not changes:
         raise RuntimeError("No new approach found for this series. Review C++ behavior before continuing.")
     out = CONTROL / "new_team_lanes.hpp"

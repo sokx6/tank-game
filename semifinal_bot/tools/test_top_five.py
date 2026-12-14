@@ -41,8 +41,9 @@ class TopFiveTests(unittest.TestCase):
 
     def test_failed_side_only(self):
         def row(x):
-            return {"map": "board", "side": 0, "paths": {"assault": [[x, 0]] * 33},
-                    "source": str(x), "assault": 1, "hits": 4, "health": {"assault": 100},
+            return {"map": "board", "side": 0,
+                    "paths": {role: [[x, y]] * 33 for y, role in enumerate(("scout", "assault", "heavy"))},
+                    "source": str(x), "assault": 84, "heavy": 90, "hits": 4, "health": {"assault": 100},
                     "score": 40, "first": 88, "lock": 108}
         old = {("board", 0): row(0), ("board", 1): row(0)}
         stats = {"tower_fires": [2, 0, 5], "deaths": [0, 1, 0]}
@@ -52,6 +53,14 @@ class TopFiveTests(unittest.TestCase):
         self.assertEqual(len(diff), 1)
         self.assertEqual(changed["board", 0]["source"], "4")
         self.assertEqual(changed["board", 1], old["board", 1])
+        available = {k: [row(4)] for k in old}
+        games[1]["margin"] = 0
+        changed, diff = revise(available, old, games, set(), limit=2)
+        self.assertEqual(changed["board", 1], old["board", 1])
+        games[1]["margin"] = -85
+        changed, diff = revise(available, old, games, set(), limit=1)
+        self.assertEqual([change["key"] for change in diff], [("board", 1)])
+        self.assertEqual(changed["board", 0], old["board", 0])
 
     def test_opposing_scout_crosses_one_lane(self):
         def lane(scout, assault):
