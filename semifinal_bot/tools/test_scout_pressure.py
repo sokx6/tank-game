@@ -4,6 +4,17 @@ from probe_scout_pressure import field, mark
 
 
 class PressureTests(unittest.TestCase):
+    def test_heavy_tracking_uses_its_own_position_and_velocity(self):
+        arena = field(9)
+        scout, runner, heavy = arena.tanks[0], arena.tanks[4], arena.tanks[5]
+        scout.x, scout.y = 5., 7.
+        runner.x, runner.y = 6., 7.
+        heavy.x, heavy.y = 8., 7.
+        position, chase = mark(arena, 0, (8., 6.8), "cut", "heavy")
+        self.assertEqual(position, (8., 7.))
+        self.assertGreater(chase.y, 0.)
+        self.assertTrue(chase.fire)
+
     def test_marker_loses_the_runner_in_grass(self):
         arena = field(9)
         scout, runner = arena.tanks[3], arena.tanks[1]

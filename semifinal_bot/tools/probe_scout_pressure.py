@@ -1,4 +1,4 @@
-"""Test a recorded opening with a scout that can follow a changed assault route.
+"""Test a recorded opening with a scout that follows the selected attacker.
 
 Only the opposing scout changes its decisions. Other opponents still follow
 the recording. Report tower timings and stalls, never simulated PvP wins.
@@ -15,13 +15,13 @@ from replay_race import (Action, CACHE, MAPS, NativePlayer, OUTPUT, build_native
                          field, frames_of, recorded_driver)
 
 
-def mark(arena, side, previous, style):
+def mark(arena, side, previous, style, role="assault"):
     scout = arena.tanks[3*side]
     if not scout.alive:
         return None, None
     state = arena.frame(side)
     runner = next((u for u in state["tanks"] if u["side"] != side and
-                   u["role"] == "assault" and u["hp"] > 0), None)
+                   u["role"] == role and u["hp"] > 0), None)
     if runner is None:
         return None, None
     x, y = runner["x"], runner["y"]
@@ -41,7 +41,7 @@ def mark(arena, side, previous, style):
 
 
 def simulate(job):
-    path, index, team, version, style, end = job
+    path, index, team, version, style, end, role = job
     rows = json.loads(path.read_bytes())
     side = rows[0]["names"].index(team)
     frames = frames_of(rows)
@@ -49,7 +49,7 @@ def simulate(job):
     if rows[0]["map"]["name"] != arena.terrain.name:
         raise ValueError("Replay map changed")
     tower = arena.towers[1-side]
-    runner = arena.tanks[3*side+1]
+    runner = next(t for t in arena.tanks if t.side == side and t.role == role)
     contact = stalled = 0
     first = lock = None
     previous = None
@@ -57,7 +57,7 @@ def simulate(job):
         while arena.tick < min(end, len(frames)-1) and arena.result is None:
             moves = recorded_driver(arena, frames, 1-side)
             if style != "recorded":
-                previous, chase = mark(arena, 1-side, previous, style)
+                previous, chase = mark(arena, 1-side, previous, style, role)
                 if chase is not None:
                     moves[3*(1-side)] = chase
             moves.update(player.decide(arena))
@@ -72,7 +72,7 @@ def simulate(job):
             if lock is None and tower.shields_used:
                 lock = arena.tick
     return dict(room=rows[0]["code"], game=rows[0]["round"], field=arena.terrain.name,
-                side=side, version=version, style=style, contact=contact, stalled=stalled,
+                side=side, version=version, role=role, style=style, contact=contact, stalled=stalled,
                 first=first, lock=lock, tower=tower.hp, runner=runner.hp, tick=arena.tick)
 
 
@@ -80,6 +80,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("versions", nargs="+")
     cli.add_argument("--rooms", nargs="+", required=True)
+    cli.add_argument("--role", choices=("assault", "heavy"), default="assault")
     cli.add_argument("--end", type=int, default=180)
     cli.add_argument("--workers", type=int, default=12)
     cli.add_argument("--output", type=Path, required=True)
@@ -99,7 +100,7 @@ def main():
         team = match["name_a" if obj["team"] == match["team_a"] else "name_b"]
         for g in obj["summary"]:
             path = CACHE / f'{report.stem}-{g["game"]}.json'
-            jobs.extend((path, maps.index(g["map"]), team, v, style, args.end)
+            jobs.extend((path, maps.index(g["map"]), team, v, style, args.end, args.role)
                         for v in args.versions for style in styles)
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         rows = list(pool.map(simulate, jobs))

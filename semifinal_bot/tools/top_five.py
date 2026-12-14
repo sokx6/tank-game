@@ -189,6 +189,14 @@ def publish(session, st):
     return True
 
 
+def pending_review(finished, st):
+    """An incoming challenge must not hide an earlier unreviewed result."""
+    if st["room"]:
+        return next((m for m in finished if m["room"] == st["room"]), None)
+    return min((m for m in finished if m["finished_at"] > st["reviewed"]),
+               key=lambda m: m["finished_at"], default=None)
+
+
 def step(session, st):
     matches = get_json(session, MATCHES)["rows"]
     board = get_json(session, STANDINGS)
@@ -196,20 +204,19 @@ def step(session, st):
     state = board["challenge"]
     q = state["quota"]
     st.update(rank=own["rank"], rating=own["rating"], used=q["used"], checked=time.time())
-    if state["current"]:
+    finished = [m for m in matches if m.get("kind") == "ranked" and m.get("finished_at") and not m.get("live")]
+    row = pending_review(finished, st)
+    if row is None and state["current"]:
         code = state["current"]["code"]
         if not st["room"]:
-            st["room"] = code
-            log("incoming", room=code)
+            # A settled series may still be absent from the match list.
+            # Leave the cursor on the last review until we know the order.
+            if st.get("incoming") != code:
+                st["incoming"] = code
+                log("incoming", room=code)
         return 30
-    finished = [m for m in matches if m.get("kind") == "ranked" and m.get("finished_at") and not m.get("live")]
-    if st["room"]:
-        row = next((m for m in finished if m["room"] == st["room"]), None)
-        if row is None:
-            return 20
-    else:
-        row = min((m for m in finished if m["finished_at"] > st["reviewed"]),
-                  key=lambda m: m["finished_at"], default=None)
+    if row is None and (st["room"] or st.get("incoming")):
+        return 20
     if row:
         if row.get("result") not in ("win", "loss", "draw"):
             raise RuntimeError("Abnormal series settlement. Check organizer response before retrying.")
@@ -219,6 +226,8 @@ def step(session, st):
             return 30
         games = show(report, st["team"])
         save(OUTPUT / (row["id"] + ".json"), dict(team=st["team"], summary=games, **report))
+        if row["room"] == st.get("incoming"):
+            st.pop("incoming")
         log("reviewed", version=st["version"], room=row["room"], score=row["score"],
             opponent=row["opponent"], rank=own["rank"], rating=own["rating"], used=q["used"])
         if own["rank"] <= 5:

@@ -3,10 +3,50 @@ from unittest.mock import Mock, patch
 
 from learn_openings import revise, route_history, track_record, traffic_cost
 from test_ranked_guard import snapshot
-from top_five import options, step
+from top_five import options, pending_review, step
 
 
 class TopFiveTests(unittest.TestCase):
+    def test_review_backlog_in_settlement_order(self):
+        results = [dict(room=r, finished_at=i) for i, r in [(3, "new"), (1, "old"), (2, "first")]]
+        st = dict(reviewed=1, room=None, incoming="new")
+        self.assertEqual(pending_review(results, st)["room"], "first")
+        st.update(reviewed=2)
+        self.assertEqual(pending_review(results, st)["room"], "new")
+        st.update(reviewed=3)
+        self.assertIsNone(pending_review(results, st))
+
+    @patch("top_five.review", return_value={"rounds": []})
+    @patch("top_five.log")
+    @patch("top_five.get_json")
+    def test_new_challenge_does_not_skip_a_finished_room(self, get, log, review):
+        board = snapshot()
+        board["rows"][0].update(rating=1600)
+        board["challenge"]["current"] = {"code": "new"}
+        result = dict(kind="ranked", room="done", finished_at=2, result="win", id="abc")
+        get.side_effect = [{"rows": [result]}, board]
+        st = dict(reviewed=1, room=None, team=80)
+        session = Mock()
+        self.assertEqual(step(session, st), 30)
+        review.assert_called_once_with(session, "abc")
+        session.post.assert_not_called()
+        self.assertEqual(st["reviewed"], 1)
+
+    @patch("top_five.log")
+    @patch("top_five.get_json")
+    def test_wait_for_incoming_match_to_appear_in_history(self, get, log):
+        board = snapshot()
+        board["rows"][0].update(rating=1600)
+        st = dict(reviewed=1, room=None, team=80)
+        session = Mock()
+        board["challenge"]["current"] = {"code": "new"}
+        get.side_effect = [{"rows": []}, board]
+        self.assertEqual(step(session, st), 30)
+        board["challenge"]["current"] = None
+        get.side_effect = [{"rows": []}, board]
+        self.assertEqual(step(session, st), 20)
+        session.post.assert_not_called()
+
     def test_rank_and_history(self):
         board = snapshot()
         own, other = board["rows"]
