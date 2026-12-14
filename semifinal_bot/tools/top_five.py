@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 
@@ -100,6 +101,39 @@ def next_candidate(version, games, team, draft=None):
     return name
 
 
+def replay_candidate(version, report):
+    """Compare different ways out of the actual lost phase before uploading."""
+    from probe_phase_routes import screen
+    from recover_opening import relieve
+
+    folder = BOT / version
+    phase_table = Path("data/phase_routes.hpp")
+    openings = Path("data/team_lanes.hpp")
+    if not (folder / phase_table).is_file():
+        raise ValueError("Expected phase recovery support in the source version")
+    n = max(int(p.name[1:]) for p in BOT.iterdir() if p.is_dir() and re.fullmatch(r"v\d+", p.name)) + 1
+    name = f"v{n}"
+    copy_version(folder, BOT / name)
+    changes = screen(report, version, name)
+    procedure = "volley"
+    if not changes:
+        changes = relieve(report, version, name)
+        procedure = "entry"
+        if changes:
+            shutil.copyfile(OUTPUT / f"{version}-phases.json", OUTPUT / f"{name}-phases.json")
+    if not changes:
+        # Keep the source unchanged if the local trials are inconclusive.
+        # The caller can inspect the maps and provide a hand-edited draft.
+        log("needs_review", room=report["match"]["room"], version=version, draft=name)
+        return None
+    if all((folder / table).read_bytes() == (BOT / name / table).read_bytes()
+           for table in (phase_table, openings)):
+        raise RuntimeError("Selected changes produced an identical C++ strategy")
+    build(name)
+    log("compiled", version=name, mode=procedure, changes=changes)
+    return name
+
+
 def activated(session, frozen):
     rows = get_json(session, SUBMISSIONS)["rows"]
     if [r["id"] for r in rows if r["activated_at"]] != frozen:
@@ -175,11 +209,21 @@ def step(session, st):
         save(OUTPUT / (row["id"] + ".json"), dict(team=st["team"], summary=games, **report))
         log("reviewed", version=st["version"], room=row["room"], score=row["score"],
             opponent=row["opponent"], rank=own["rank"], rating=own["rating"], used=q["used"])
-        st.update(reviewed=row["finished_at"], room=None)
         if own["rank"] <= 5:
+            st.update(reviewed=row["finished_at"], room=None)
             return None
-        st["candidate"] = next_candidate(st.get("candidate") or st["version"], games,
-                                         st["team"], st.pop("draft", None))
+        base = st.get("candidate") or st["version"]
+        if st.get("phase_review") and not st.get("draft"):
+            candidate = replay_candidate(base, dict(summary=games, **report))
+            if candidate is None:
+                # Do not advance the reviewed timestamp until a replacement exists.
+                return None
+        else:
+            candidate = next_candidate(base, games, st["team"], st.pop("draft", None))
+            phase_choices = OUTPUT / f"{base}-phases.json"
+            if phase_choices.is_file():
+                shutil.copyfile(phase_choices, OUTPUT / f"{candidate}-phases.json")
+        st.update(reviewed=row["finished_at"], room=None, candidate=candidate)
         return 0
     if own["rank"] <= 5:
         return None
@@ -216,6 +260,8 @@ def main():
     parser.add_argument("--max-new", type=int, help="New BO11s to initiate after the first review")
     parser.add_argument("--draft", help="Use this unpublished C++ draft for the next reviewed series")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--phase-review", action="store_true",
+                        help="Use full replay phases and test replacements before changing the daily version")
     args = parser.parse_args()
     if args.max_new is not None and args.max_new < 0:
         parser.error("--max-new must be non-negative")
@@ -259,6 +305,10 @@ def main():
             if not st.get("room") or st.get("candidate") or not re.fullmatch(r"v\d+", args.draft):
                 parser.error("A draft requires a pending review and no unfinished candidate")
             st["draft"] = args.draft
+        if args.phase_review:
+            if not (OUTPUT / f"{st['version']}-phases.json").is_file():
+                parser.error("No saved phase choices for the daily version")
+            st["phase_review"] = True
         st["pid"] = os.getpid()
         save(path, st)
         while not (CONTROL / "stop").exists():
