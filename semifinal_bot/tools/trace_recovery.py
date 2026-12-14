@@ -58,7 +58,9 @@ def live_opening(records):
                 paths[role].append(positions[i][role])
     provenance = "ranked" if records[0].get("ranked") else "live"
     source = f'{provenance}-{records[0]["code"]}-{records[0]["round"]}'
-    lane = dict(map=terrain["name"], side=side, paths=paths, source=source, origin_side=side)
+    names = records[0].get("names") or []
+    lane = dict(map=terrain["name"], side=side, paths=paths, source=source, origin_side=side,
+                winner=names[side] if len(names) == 2 else source.rsplit("-", 1)[0])
     result = [lane]
     rotation = symmetric_map(terrain)
     if rotation is not None:

@@ -59,7 +59,9 @@ def build_trial(base, directory):
     # cover changes which cause a player to read the map again.
     header.write_text("""struct TeamLane { const char* field; int side; Vec points[3][33]; };
 inline char trial_fields[2][256]{};
-inline TeamLane team_lanes[2]{};
+// Single-sided replay trials only install one slot. Never compare a map
+// name to a null field when red uses its built-in route.
+inline TeamLane team_lanes[2]{{trial_fields[0],0,{}},{trial_fields[1],1,{}}};
 """, encoding="utf8")
     wrapper = root / "trial.cpp"
     wrapper.write_text(WRAPPER.read_text(encoding="utf8") + """

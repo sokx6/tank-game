@@ -1,12 +1,28 @@
 """Offline opening selection and replay sampling checks."""
 
 import unittest
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from local_native import NativePlayer, build_native
 from replay_lane_check import opening
-from search_team_lanes import ROLES, select
+from replay_race import field
+from search_team_lanes import RESULTS, ROLES, build_trial, install, select
 
 
 class SelectionTests(unittest.TestCase):
+    def test_empty_opposite_slot_when_replaying_red_without_a_lane(self):
+        # CJ8MWQ round 6 used the ordinary fallback on this side. A
+        # single-sided replay must not require a populated blue slot.
+        arena = field(9)
+        build_native("v167")
+        with TemporaryDirectory(dir=RESULTS) as tmp:
+            library = build_trial("v167", Path(tmp))
+            install(library, dict(map=arena.terrain.name, side=0, source="native"))
+            with closing(NativePlayer(library, 0)) as candidate, closing(NativePlayer("v167", 0)) as base:
+                self.assertEqual(candidate.decide(arena), base.decide(arena))
+
     def test_alternative_must_improve_points_and_margin(self):
         options = {(0, 0): [dict(map="field", source=k) for k in ("old", "native")]}
         def winner(scores, margin):

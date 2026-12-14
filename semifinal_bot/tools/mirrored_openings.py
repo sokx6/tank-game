@@ -76,7 +76,7 @@ def examples(report):
                     dict(lane, winner=winner, recent=path.stem == latest))
     for key, lanes in broadcasts(CACHE.parent/"live-observations").items():
         for lane in lanes:
-            result[key].append(dict(lane, winner=lane["source"].rsplit("-", 1)[0], recent=False))
+            result[key].append(dict(lane, recent=False))
     return result
 
 
