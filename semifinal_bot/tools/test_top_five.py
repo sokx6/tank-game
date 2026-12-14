@@ -28,6 +28,17 @@ class TopFiveTests(unittest.TestCase):
         self.assertIsNone(step(session, {"room": None, "team": 80}))
         session.post.assert_not_called()
 
+    def test_five_recent_losses_outweigh_earlier_win(self):
+        board = snapshot()
+        own, other = board["rows"]
+        other["name"] = "opponent"
+        history = [dict(opponent="opponent", kind="ranked", finished_at=i,
+                        score=[6, 5] if i == 0 else [5, 6], result="win" if i == 0 else "loss")
+                   for i in range(6)]
+        self.assertEqual(options(board, history, own), [])
+        history.append(dict(history[0], finished_at=7))
+        self.assertEqual(options(board, history, own), [other])
+
     def test_failed_side_only(self):
         def row(x):
             return {"map": "board", "side": 0, "paths": {"assault": [[x, 0]] * 33},

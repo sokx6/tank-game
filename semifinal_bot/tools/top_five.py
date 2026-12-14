@@ -49,9 +49,13 @@ def options(board, matches, own):
             check_challenge(board, own["team_id"], row["team_id"])
         except ChallengeBlocked:
             continue
-        recent = [m for m in matches if m.get("kind") == "ranked" and m.get("opponent") == row["name"]
-                  and m.get("result") in ("win", "draw", "loss") and m.get("score")][:6]
+        recent = sorted((m for m in matches if m.get("kind") == "ranked" and m.get("opponent") == row["name"]
+                         and m.get("result") in ("win", "draw", "loss") and m.get("score")),
+                        key=lambda m: m.get("finished_at") or 0, reverse=True)[:6]
         if not recent:
+            continue
+        # One old win should not keep a losing rematch loop alive.
+        if len(recent) >= 5 and all(m["result"] == "loss" for m in recent[:5]):
             continue
         margins = [m["score"][0] - m["score"][1] for m in recent]
         if max(margins[:3]) < -2 and all(m["result"] != "win" for m in recent):
