@@ -1,0 +1,7 @@
+{
+  "runtime": "cpp",
+  "entrypoint": "v108/main.cpp",
+  "sources": [
+    "v108/workshop.cpp"
+  ]
+}

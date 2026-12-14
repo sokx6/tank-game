@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from learn_openings import revise
+from learn_openings import revise, traffic_cost
 from test_ranked_guard import snapshot
 from top_five import options, step
 
@@ -37,10 +37,18 @@ class TopFiveTests(unittest.TestCase):
         stats = {"tower_fires": [2, 0, 5], "deaths": [0, 1, 0]}
         games = [dict(map="board", color="red", margin=-20, us=stats, them=stats),
                  dict(map="board", color="blue", margin=15, us=stats, them=stats)]
-        changed, diff = revise({k: [row(0), row(1), row(4)] for k in old}, old, games, set())
+        changed, diff = revise({("board", 0): [row(0), row(1), row(4)]}, old, games, set())
         self.assertEqual(len(diff), 1)
         self.assertEqual(changed["board", 0]["source"], "4")
         self.assertEqual(changed["board", 1], old["board", 1])
+
+    def test_opposing_scout_crosses_one_lane(self):
+        def lane(scout, assault):
+            return {"paths": {"assault": [[1, assault]] * 33, "heavy": [[1, 10]] * 33,
+                              "scout": [[1, scout]] * 33}, "lock": 110, "assault": 78, "heavy": 90}
+        rivals = [lane(2, 5)]
+        self.assertLess(traffic_cost(lane(5, 8), rivals), traffic_cost(lane(5, 2), rivals))
+        self.assertEqual(traffic_cost(lane(5, 2), []), 0)
 
 
 if __name__ == "__main__":

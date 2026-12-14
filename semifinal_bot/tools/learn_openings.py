@@ -103,6 +103,37 @@ def distinct(p, q, role):
     return max(math.dist(a, b) for a, b in zip(p["paths"][role][4:25], q["paths"][role][4:25])) >= 2.3
 
 
+def traffic_cost(row, opponents):
+    """Compare opening traces at equal ticks, giving each distinct lane one vote."""
+    if not opponents:
+        return 0.
+    costs = []
+    for enemy in opponents:
+        # Only measurements made before the first push are meaningful here.
+        end = min(32, row["lock"] // STRIDE, enemy["lock"] // STRIDE)
+        ours, theirs = row["paths"], enemy["paths"]
+        arrive = min(end, row["assault"] // STRIDE)
+        close = [math.dist(ours["assault"][i], theirs["scout"][i]) for i in range(12, arrive+1)]
+        delay = sum(max(0., 3.0 - d) for d in close)
+        block = any(d < 1.2 for d in close)
+        intercept = min((math.dist(ours["scout"][i], theirs["assault"][i])
+                         for i in range(12, end+1)), default=10.)
+        heavy = sum(max(0., 2.2 - math.dist(ours["heavy"][i], theirs["scout"][i]))
+                    for i in range(12, min(end, row["heavy"]//STRIDE)+1))
+        costs.append(18*block + 2.5*delay + 1.5*heavy + 4*min(6., intercept))
+    return sum(costs) / len(costs)
+
+
+def representative_lanes(rows):
+    selected = []
+    for row in rows:
+        if all(distinct(row, previous, "scout") or distinct(row, previous, "assault") for previous in selected):
+            selected.append(row)
+            if len(selected) >= 12:
+                break
+    return selected
+
+
 def revise(rows, current, games, attempted):
     """Keep winning openings, choose a visibly different lane for the failing role."""
     result = dict(current)
@@ -122,10 +153,11 @@ def revise(rows, current, games, attempted):
             role = "scout"
         else:
             role = "assault" if us["deaths"][1] else "heavy"
+        profiles = representative_lanes(rows.get((key[0], 1 - key[1]), []))
         def loss(row):
             pressure = 16 * row["hits"] if role == "scout" else 0
             ready = row["assault"] if role == "assault" else row["heavy"]
-            return row["score"] + ready - pressure - .5 * row["health"][role]
+            return row["score"] + ready - pressure - .5 * row["health"][role] + traffic_cost(row, profiles)
         previous = result.get(key)
         options = [r for r in rows[key] if (key, r["source"]) not in attempted and
                    (previous is None or distinct(r, previous, role))]
@@ -134,7 +166,8 @@ def revise(rows, current, games, attempted):
         chosen = min(options, key=loss)
         changes.append(dict(key=key, role=role, margin=game["margin"], source=chosen["source"],
                             first=chosen["first"], lock=chosen["lock"], before=us["tower_fires"],
-                            opposing=them["tower_fires"], deaths=us["deaths"]))
+                            opposing=them["tower_fires"], deaths=us["deaths"], profiles=len(profiles),
+                            traffic_cost=round(traffic_cost(chosen, profiles), 3)))
         result[key] = chosen
     return result, changes
 

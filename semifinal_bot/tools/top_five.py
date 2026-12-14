@@ -65,7 +65,7 @@ def options(board, matches, own):
     return [row for _, row in sorted(pool, key=lambda p: p[0], reverse=True)]
 
 
-def next_candidate(version, games):
+def next_candidate(version, games, draft=None):
     current = {(v["map"], v["side"]): v for v in json.loads((OUTPUT / f"{version}-lanes.json").read_bytes())}
     used = {((v["map"], v["side"]), v["source"]) for path in OUTPUT.glob("v*-lanes.json")
             for v in json.loads(path.read_bytes())}
@@ -77,9 +77,16 @@ def next_candidate(version, games):
     header = Path("data/team_lanes.hpp")
     if out.read_bytes() == (BOT / version / header).read_bytes():
         raise ValueError("No change to compiled routes")
-    n = max(int(p.name[1:]) for p in BOT.iterdir() if p.is_dir() and re.fullmatch(r"v\d+", p.name)) + 1
-    name = f"v{n}"
-    copy_version(BOT / version, BOT / name)
+    if draft:
+        name = draft
+        if (not re.fullmatch(r"v\d+", name) or int(name[1:]) <= int(version[1:]) or
+                not (BOT / name / header).is_file() or
+                (BOT / name / header).read_bytes() != (BOT / version / header).read_bytes()):
+            raise ValueError("Expected a newer, unmodified copy of the current route table")
+    else:
+        n = max(int(p.name[1:]) for p in BOT.iterdir() if p.is_dir() and re.fullmatch(r"v\d+", p.name)) + 1
+        name = f"v{n}"
+        copy_version(BOT / version, BOT / name)
     (BOT / name / header).write_bytes(out.read_bytes())
     save(OUTPUT / f"{name}-lanes.json", list(result.values()))
     save(OUTPUT / f"{name}-changes.json", changes)
@@ -166,7 +173,7 @@ def step(session, st):
         st.update(reviewed=row["finished_at"], room=None)
         if own["rank"] <= 5:
             return None
-        st["candidate"] = next_candidate(st.get("candidate") or st["version"], games)
+        st["candidate"] = next_candidate(st.get("candidate") or st["version"], games, st.pop("draft", None))
         return 0
     if own["rank"] <= 5:
         return None
@@ -200,9 +207,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--after")
     parser.add_argument("--submission", type=int)
-    parser.add_argument("--max-new", type=int, default=0, help="New BO11s to initiate after the first review")
+    parser.add_argument("--max-new", type=int, help="New BO11s to initiate after the first review")
+    parser.add_argument("--draft", help="Use this unpublished C++ draft for the next reviewed series")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
+    if args.max_new is not None and args.max_new < 0:
+        parser.error("--max-new must be non-negative")
     CONTROL.mkdir(parents=True, exist_ok=True)
     path = CONTROL / "state.json"
     with (CONTROL / "lock").open("a+b") as lock, connect() as session:
@@ -215,8 +225,10 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.resume:
             st = json.loads(path.read_bytes())
+            if args.max_new is not None:
+                st["max_new"] = st["count"] + args.max_new
         else:
-            if not args.after or not args.submission or args.max_new < 0:
+            if not args.after or not args.submission:
                 parser.error("Provide --after and --submission, or --resume")
             team = get_json(session, "/api/me")["user"]["id"]
             rows = get_json(session, SUBMISSIONS)["rows"]
@@ -235,8 +247,12 @@ def main():
             if args.after != (current["code"] if current else last["room"]):
                 raise ValueError("Start only at the latest ranked series")
             st = dict(room=args.after, team=team, version=version, submission=daily["id"], reviewed=0,
-                      official=[r["id"] for r in rows if r["activated_at"]], max_new=args.max_new,
+                      official=[r["id"] for r in rows if r["activated_at"]], max_new=args.max_new or 0,
                       count=0, reset=board["challenge"]["quota"]["resets_at"])
+        if args.draft:
+            if not st.get("room") or st.get("candidate") or not re.fullmatch(r"v\d+", args.draft):
+                parser.error("A draft requires a pending review and no unfinished candidate")
+            st["draft"] = args.draft
         st["pid"] = os.getpid()
         save(path, st)
         while not (CONTROL / "stop").exists():
