@@ -12,7 +12,7 @@ import websocket
 
 from export_siege_openings import towerside_shot
 from site_ops import ROOT, connect, get_json
-from tower_timeline import player_frames
+from tower_timeline import ViewerBusy, player_frames
 
 
 CACHE = ROOT / ".local/semifinal/review"
@@ -32,6 +32,8 @@ def load_game(session, match_id, game):
             if not records or not records[-1]["frame"].get("result"):
                 raise RuntimeError("回放尚未包含终局帧")
             break
+        except ViewerBusy:
+            raise
         except (RuntimeError, OSError, websocket.WebSocketException):
             if attempt == 2:
                 raise
@@ -154,6 +156,12 @@ def review(session, room_or_id, games=None):
                 records = load_game(session, match_id, game)
                 summary["red"] = attack_stats(records, 0)
                 summary["blue"] = attack_stats(records, 1)
+            except ViewerBusy as exc:
+                # A single session is shared by all rounds. Defer the rest
+                # of this series until the next poll instead of retrying each.
+                summary["replay_error"] = str(exc)
+                report["rounds"].append(summary)
+                break
             except (OSError, RuntimeError, websocket.WebSocketException) as exc:
                 summary["replay_error"] = str(exc)
         report["rounds"].append(summary)

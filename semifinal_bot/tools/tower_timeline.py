@@ -12,6 +12,10 @@ import websocket
 from site_ops import BASE, connect, request
 
 
+class ViewerBusy(RuntimeError):
+    """The account is already using the official live or replay player."""
+
+
 def timeline(records):
     first = next(records)
     names = {player["side"]: player["name"] for player in first["members"]}
@@ -64,7 +68,12 @@ def player_frames(token, match_id, game):
         socket.send(json.dumps({"token": token}))
         expected = None
         received = 0
-        while raw := socket.recv():
+        while True:
+            opcode, raw = socket.recv_data()
+            if opcode == websocket.ABNF.OPCODE_CLOSE:
+                if int.from_bytes(raw[:2], "big") == 4409:
+                    raise ViewerBusy("官网提示当前账号正在观看直播或回放，稍后继续")
+                break
             message = json.loads(raw)
             if message["type"] == "start":
                 expected = message["count"]
