@@ -67,14 +67,16 @@ def main():
     parser.add_argument("before")
     parser.add_argument("after")
     parser.add_argument("--standings", type=Path, default=NATIVE_RUN / "standings.csv")
+    parser.add_argument("--skip", type=int, default=0, help="Skip opponents already used for tuning")
     parser.add_argument("--workers", type=int, default=20)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     versions = [args.before, args.after]
-    if args.before == args.after or args.output.exists():
-        parser.error("Use two different versions and a new output file")
+    if args.before == args.after or args.output.exists() or args.skip < 0:
+        parser.error("Use two different versions, a new output file and a nonnegative skip count")
     with args.standings.open(encoding="utf-8-sig", newline="") as stream:
-        rivals = [r["version"] for r in csv.DictReader(stream) if r["version"] not in versions][:10]
+        rivals = [r["version"] for r in csv.DictReader(stream)
+                  if r["version"] not in versions][args.skip:args.skip + 10]
     if len(set(rivals)) != 10:
         parser.error("Expected ten different opponents")
     for name in [*versions, *rivals]:
