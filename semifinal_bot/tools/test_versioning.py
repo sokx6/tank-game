@@ -1,0 +1,102 @@
+"""Regression tests for copying and comparing C++ strategy versions."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from versioning import changed_sources, copy_version, relocate_manifest, strategy_data_file
+
+
+class VersioningTests(unittest.TestCase):
+    def test_multifile_copy_retargets_all_local_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "v99", root / "v100"
+            source.mkdir()
+            (source / "submission.json").write_text(json.dumps({
+                "runtime": "cpp", "entrypoint": "v99/main.cpp",
+                "sources": ["v99/world.cpp", "v99/nested/movement.cpp", "common/shared.cpp"],
+            }), encoding="utf-8")
+            (source / "bot.hpp").write_text("#ifndef ZCY_SEMIFINAL_V99_BOT_HPP\n", encoding="utf-8")
+            (source / "world.cpp").write_text("int example = 1;\n", encoding="utf-8")
+            (source / "nested").mkdir()
+            (source / "nested" / "movement.cpp").write_text("int move = 1;\n", encoding="utf-8")
+
+            copy_version(source, target)
+
+            result = json.loads((target / "submission.json").read_text(encoding="utf-8"))
+            self.assertEqual(result["entrypoint"], "v100/main.cpp")
+            self.assertEqual(result["sources"], ["v100/world.cpp", "v100/nested/movement.cpp", "common/shared.cpp"])
+            self.assertIn("ZCY_SEMIFINAL_V100_BOT_HPP", (target / "bot.hpp").read_text(encoding="utf-8"))
+            self.assertEqual(changed_sources(source, target), [])
+            (target / "nested" / "movement.cpp").write_text("int move = 2;\n", encoding="utf-8")
+            self.assertEqual(changed_sources(source, target), ["nested/movement.cpp"])
+
+    def test_single_file_manifest_and_unsafe_path(self):
+        self.assertEqual(relocate_manifest({"entrypoint": "v1/main.cpp"}, "v1", "v2"),
+                         {"entrypoint": "v2/main.cpp"})
+        for unsafe in ("v1/../../main.cpp", "/main.cpp", "C:/main.cpp", "v1\\..\\main.cpp", ""):
+            with self.subTest(unsafe=unsafe), self.assertRaises(ValueError):
+                relocate_manifest({"entrypoint": unsafe}, "v1", "v2")
+
+    def test_invalid_manifest_does_not_create_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "v1", root / "v2"
+            source.mkdir()
+            (source / "submission.json").write_text('{"entrypoint":"../outside.cpp"}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                copy_version(source, target)
+            self.assertFalse(target.exists())
+
+    def test_data_header_supports_both_layouts_and_rejects_duplicates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            legacy, organized = root / "v98", root / "v99"
+            legacy.mkdir()
+            (organized / "data").mkdir(parents=True)
+            (legacy / "assault_routes.hpp").write_text("legacy", encoding="utf-8")
+            (organized / "data" / "assault_routes.hpp").write_text("organized", encoding="utf-8")
+            self.assertEqual(strategy_data_file(legacy, "assault_routes.hpp").read_text(), "legacy")
+            self.assertEqual(strategy_data_file(organized, "assault_routes.hpp").read_text(), "organized")
+            for invalid in ("../outside.hpp", "nested/file.hpp", "bot.cpp"):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    strategy_data_file(organized, invalid)
+            (organized / "assault_routes.hpp").write_text("duplicate", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                strategy_data_file(organized, "assault_routes.hpp")
+
+    def test_retry_cannot_include_stale_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "v99", root / "v100"
+            source.mkdir()
+            (source / "submission.json").write_text('{"entrypoint":"v99/main.cpp"}', encoding="utf-8")
+            (source / "main.cpp").write_text("int main() {}\n", encoding="utf-8")
+            copy_version(source, target)
+            copy_version(source, target, exist_ok=True)
+            (target / "stale.cpp").write_text("stale", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "stale.cpp"):
+                copy_version(source, target, exist_ok=True)
+            self.assertTrue((target / "stale.cpp").exists())
+
+    def test_cli_copy_and_prevent_overwrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "v99"
+            source.mkdir()
+            (source / "submission.json").write_text('{"entrypoint":"v99/main.cpp"}', encoding="utf-8")
+            (source / "main.cpp").write_text("int main() {}\n", encoding="utf-8")
+            script = Path(__file__).with_name("versioning.py")
+            command = [sys.executable, str(script), "--root", str(root), "copy", "v99", "v100"]
+            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            self.assertEqual(json.loads((root / "v100/submission.json").read_text())["entrypoint"],
+                             "v100/main.cpp")
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

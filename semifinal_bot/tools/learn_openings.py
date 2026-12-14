@@ -8,7 +8,8 @@ import math
 from pathlib import Path
 from collections import defaultdict
 
-from export_siege_openings import ROLES, symmetric_map, towerside_shot
+from export_assault_routes import symmetric_map
+from export_siege_openings import ROLES, towerside_shot
 from review_ranked import CACHE
 
 
