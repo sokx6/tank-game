@@ -72,7 +72,7 @@ def sample(records):
                      + .2 * min(140, contact) - 6 * hits - .24 * health["heavy"]
                      - .20 * health["assault"] - min(len(fires["heavy"]), 8) * 3
                      + (0 if end["result"]["winner"] == side else 32))
-            info = dict(map=field["name"], side=side, paths=paths, score=round(score, 3),
+            info = dict(map=field["name"], side=side, origin_side=side, paths=paths, score=round(score, 3),
                         first=first, lock=first_lock, hits=hits, health=health,
                         heavy=fires["heavy"][0], assault=fires["assault"][0])
             result.append(info)
@@ -134,7 +134,40 @@ def representative_lanes(rows):
     return selected
 
 
-def revise(rows, current, games, attempted):
+def observed_outcomes(directory, team):
+    """Record our result on the original side, before any map reflection."""
+    result = {}
+    for path in directory.glob("?" * 32 + ".json"):
+        report = json.loads(path.read_bytes())
+        if report.get("team") != team or report.get("match", {}).get("kind") != "ranked":
+            continue
+        match = report["match"]
+        rival = match["team_b"] if team == match["team_a"] else match["team_a"]
+        for g in report["summary"]:
+            result[(f"{match['id']}-{g['game']}", int(g["color"] == "blue"))] = (rival, g["margin"])
+    return result
+
+
+def route_history(rows, outcomes):
+    """Use only the team's own traces. Reflections were checked in sample()."""
+    history = []
+    for row in rows:
+        result = outcomes.get((row["source"], row.get("origin_side", row.get("side"))))
+        if result is not None:
+            history.append((row, *result))
+    return history
+
+
+def track_record(row, role, history):
+    # Multiple encounters with one rival never give it more than one vote.
+    rivals = defaultdict(list)
+    for old, rival, margin in history:
+        if not distinct(row, old, role):
+            rivals[rival].append(max(-1., min(1., margin / 75.)))
+    return sum(sum(values) / len(values) for values in rivals.values())
+
+
+def revise(rows, current, games, attempted, outcomes=None):
     """Keep winning openings, choose a visibly different lane for the failing role."""
     result = dict(current)
     changes = []
@@ -154,10 +187,12 @@ def revise(rows, current, games, attempted):
         else:
             role = "assault" if us["deaths"][1] else "heavy"
         profiles = representative_lanes(rows.get((key[0], 1 - key[1]), []))
+        history = route_history(rows[key], outcomes or {})
         def loss(row):
             pressure = 16 * row["hits"] if role == "scout" else 0
             ready = row["assault"] if role == "assault" else row["heavy"]
-            return row["score"] + ready - pressure - .5 * row["health"][role] + traffic_cost(row, profiles)
+            return (row["score"] + ready - pressure - .5 * row["health"][role]
+                    + traffic_cost(row, profiles) - 28 * track_record(row, role, history))
         previous = result.get(key)
         options = [r for r in rows[key] if (key, r["source"]) not in attempted and
                    (previous is None or distinct(r, previous, role))]
@@ -167,7 +202,9 @@ def revise(rows, current, games, attempted):
         changes.append(dict(key=key, role=role, margin=game["margin"], source=chosen["source"],
                             first=chosen["first"], lock=chosen["lock"], before=us["tower_fires"],
                             opposing=them["tower_fires"], deaths=us["deaths"], profiles=len(profiles),
-                            traffic_cost=round(traffic_cost(chosen, profiles), 3)))
+                            traffic_cost=round(traffic_cost(chosen, profiles), 3),
+                            history=round(track_record(chosen, role, history), 3),
+                            mirrored=chosen.get("origin_side", key[1]) != key[1]))
         result[key] = chosen
     return result, changes
 

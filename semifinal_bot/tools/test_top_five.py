@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from learn_openings import revise, traffic_cost
+from learn_openings import revise, route_history, track_record, traffic_cost
 from test_ranked_guard import snapshot
 from top_five import options, step
 
@@ -49,6 +49,19 @@ class TopFiveTests(unittest.TestCase):
         rivals = [lane(2, 5)]
         self.assertLess(traffic_cost(lane(5, 8), rivals), traffic_cost(lane(5, 2), rivals))
         self.assertEqual(traffic_cost(lane(5, 2), []), 0)
+
+    def test_own_mirrored_wins_do_not_count_opposing_route(self):
+        def row(game, original_side, x):
+            return dict(source=game, origin_side=original_side, side=1,
+                        paths={"heavy": [[x, 0]] * 33})
+        first = row("one", 0, 7)
+        other = row("one", 1, 1)
+        rows = [first, other, row("two", 0, 7), row("three", 1, 7)]
+        outcomes = {("one", 0): (23, 75), ("two", 0): (23, 75), ("three", 1): (24, -15)}
+        history = route_history(rows, outcomes)
+        self.assertEqual(len(history), 3)
+        self.assertAlmostEqual(track_record(first, "heavy", history), .8)
+        self.assertEqual(track_record(other, "heavy", history), 0)
 
 
 if __name__ == "__main__":

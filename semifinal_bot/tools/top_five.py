@@ -13,7 +13,7 @@ from pathlib import Path
 import requests
 
 from build import BUILD, ROOT as BOT, build
-from learn_openings import book, export, revise
+from learn_openings import book, export, observed_outcomes, revise
 from review_ranked import CACHE, review
 from series_report import OUTPUT, show
 from site_ops import (BASE, STANDINGS, SUBMISSIONS, ChallengeBlocked, check_challenge,
@@ -65,11 +65,11 @@ def options(board, matches, own):
     return [row for _, row in sorted(pool, key=lambda p: p[0], reverse=True)]
 
 
-def next_candidate(version, games, draft=None):
+def next_candidate(version, games, team, draft=None):
     current = {(v["map"], v["side"]): v for v in json.loads((OUTPUT / f"{version}-lanes.json").read_bytes())}
     used = {((v["map"], v["side"]), v["source"]) for path in OUTPUT.glob("v*-lanes.json")
             for v in json.loads(path.read_bytes())}
-    result, changes = revise(book(CACHE), current, games, used)
+    result, changes = revise(book(CACHE), current, games, used, observed_outcomes(OUTPUT, team))
     if not changes:
         raise RuntimeError("No new approach found for this series. Review C++ behavior before continuing.")
     out = CONTROL / "new_team_lanes.hpp"
@@ -173,7 +173,8 @@ def step(session, st):
         st.update(reviewed=row["finished_at"], room=None)
         if own["rank"] <= 5:
             return None
-        st["candidate"] = next_candidate(st.get("candidate") or st["version"], games, st.pop("draft", None))
+        st["candidate"] = next_candidate(st.get("candidate") or st["version"], games,
+                                         st["team"], st.pop("draft", None))
         return 0
     if own["rank"] <= 5:
         return None
