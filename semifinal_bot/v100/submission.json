@@ -1,0 +1,11 @@
+{
+  "runtime": "cpp",
+  "entrypoint": "v100/main.cpp",
+  "sources": [
+    "v100/world.cpp",
+    "v100/combat.cpp",
+    "v100/navigation.cpp",
+    "v100/movement.cpp",
+    "v100/actions.cpp"
+  ]
+}

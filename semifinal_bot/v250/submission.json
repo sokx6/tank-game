@@ -1,0 +1,4 @@
+{
+  "runtime": "cpp",
+  "entrypoint": "v250/main.cpp"
+}
