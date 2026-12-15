@@ -24,6 +24,8 @@
 - `common/picojson.h` 是提交包使用的 JSON 库。
 - `testdata/maps.json` 保存官方十张复赛地图的初始数据。
 - `tools/build.py` 编译并生成提交包。
+- `tools/versioning.py` 复制版本并更新清单中的所有编译单元，同时比较各 C++ 文件的变化。
+- `tools/compare_replay_outputs.py` 将同一份缓存回放逐帧输入两个已编译版本，用于检查代码重构是否改变动作。
 - `tools/site_ops.py` 操作提交、版本对练和普通 PvP 约战。
 - `tools/analyze_replays.py` 汇总每局和所有完赛小局的胜负、塔耐久、开火、命中事件及敌车附近的静止时间。
 - `tools/tower_timeline.py` 从官网逐局播放器读取首次伤塔、解盾至下次掉血的间隔和挡弹次数。
@@ -40,6 +42,35 @@ python semifinal_bot/tools/build.py v20
 ```
 
 压缩包为 `.local/semifinal/build/semifinal-v20.zip`。每个版本通过根目录下的 `submission.json` 指定 C++ 入口。省略版本参数时构建编号最新的版本。
+
+V99 起，策略按职责拆分。`types.hpp` 和 `bot.hpp` 保存公共类型、Bot 接口及状态，`world.cpp` 读取地图与观测，`combat.cpp` 负责交火与协同，`navigation.cpp` 负责路线与攻塔站位，`movement.cpp` 负责移动和闪避，`actions.cpp` 负责动作调度。路线与站位数据放在 `data/` 中，`main.cpp` 负责启动策略进程。生成路线和站位的脚本可直接更新 `data/` 内的文件，逐组迭代脚本同时兼容旧版平铺目录。`submission.json` 的 `sources` 须列出每个额外编译单元，构建工具会将它们一起编译和打包。
+
+```text
+v99/
+├── main.cpp          进程入口
+├── types.hpp         观测、几何和战斗数据类型
+├── bot.hpp           Bot 状态和方法声明
+├── world.cpp         地图与逐帧观测
+├── combat.cpp        瞄准、交火和队友协同
+├── navigation.cpp    路线、开局和攻塔站位
+├── movement.cpp      驾驶、避弹和脱困
+├── actions.cpp       动作选择与输出
+├── data/             路线及站位表
+└── submission.json   入口与编译单元清单
+```
+
+部分 `data/` 表由对应的 `tools/export_*.py` 脚本从回放生成。修改决策逻辑时应在对应 `.cpp` 中处理，重新生成表时保留它们在 `data/` 内的路径。数据头文件由使用它们的编译单元在 `zcy` 命名空间内包含。
+
+创建后续版本时，可以使用 `python semifinal_bot/tools/versioning.py copy v99 v100`。脚本会复制全部文件，并将入口与各编译单元路径更新为新版本。目标版本已存在时脚本会停止，避免覆盖现有代码。修改策略后再执行 `build.py` 编译打包。复制与差异检测的回归检查可用 `python semifinal_bot/tools/test_versioning.py`。
+
+比较重构前后的动作时，先编译两个版本，再将已缓存的官网回放传入比较脚本。下面的示例比较指定系列的四场回放，默认分别以红蓝双方运行。
+
+```powershell
+python semifinal_bot/tools/build.py v98 v99
+python semifinal_bot/tools/compare_replay_outputs.py v98 v99 '.local/semifinal/review/<比赛ID>-[1234].json'
+```
+
+脚本对同一帧给两个进程完全相同的输入，并统计输出不同的帧数。回放缓存来自观战画面，和比赛时的队伍观测有差异，比较结果可用于检查行为是否一致，不能用于评估策略胜率。比赛前仍须在线上确认编译与运行状态。
 
 ## 官网操作
 
@@ -88,6 +119,8 @@ Get-Content .local/semifinal/ranked-iterations/events.jsonl -Encoding utf8 -Tail
 ```
 
 每组结算后，程序保存各局的攻塔与受压统计，重新学习突击进场路线和三车锁血前后的射击站位，并将改变的路线、站位条目数写进日志。若学习结果没有改变实际动作选项，程序结束并报告需要手动修改 C++。新版本各自编译打包，官网 SHA-256 和日常版本核验均通过后才发起下一组。候选对手须排名更高、有近期胜例且额度可用。完整报告保存在 `.local/semifinal/ranked-iterations/<比赛ID>.json`。在该目录创建空文件 `stop` 可阻止后续自动发起，已经入队的系列由官网结算。
+
+已有待合入的本地 C++ 策略时，恢复运行可加 `--base-version v60`。下一版保留该版本的 C++ 决策，重新用线上回放导出突击路线和射击站位。登录或查询遇到短暂故障时，脚本延长重试间隔，期间仍可用 `stop` 停止。
 
 有挑战排队期间切换过版本时，可以用开场比对工具核对归属。先编译要比较的版本。工具用已下载的官方示例引擎重放开局，到双方可能接触时截止，输出各候选与线上轨迹的平均及最大位置误差，单位为格。多个候选的开局完全一致时，需要结合其他地图或服务器回执辨别。
 

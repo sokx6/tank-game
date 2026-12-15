@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2023 赵睿
+Copyright (c) 2026 tank-game contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +19,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Third-party components
+
+The TankTrouble portions carry the MIT notice in TankTrouble-LICENSE.txt.
+picojson.h is distributed under the BSD 2-Clause License. Its copyright
+notices, license conditions, and disclaimer are included in picojson.h.

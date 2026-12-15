@@ -5,36 +5,11 @@ import json
 import math
 from pathlib import Path
 
-from export_siege_openings import towerside_shot
+from export_siege_openings import near_tower_damage, symmetric_map, towerside_shot
 
 
 STRIDE = 4
 MAX_TICK = 128
-
-
-def near_tower_damage(unit, tower, tick, damage_ticks):
-    # A shot aimed through a defender or a supply station can still look like a tower shot.
-    # Require tower HP loss near the arrival time. Other simultaneous hits remain ambiguous.
-    angle = math.radians(unit["turret_heading"])
-    dx, dy = tower["x"] - unit["x"], tower["y"] - unit["y"]
-    cross = dx * math.sin(angle) - dy * math.cos(angle)
-    if abs(cross) > 1.35:
-        return False
-    entry = dx * math.cos(angle) + dy * math.sin(angle) - math.sqrt(1.35**2 - cross**2)
-    arrival = tick + max(0, math.ceil((entry - 0.5) / 1.2) - 1)
-    return any(t in damage_ticks for t in range(max(tick, arrival - 1), arrival + 2))
-
-
-def symmetric_map(field):
-    starts = [s for s in field["spawns"] if s["side"] == 0]
-    ends = [s for s in field["spawns"] if s["side"] == 1]
-    rotated = starts[1]["y"] != ends[1]["y"]
-    width, height = field["width"], field["height"]
-    for group in ("walls", "voids"):
-        for x, y, w, h in field[group]:
-            if [width - x - w, height - y - h if rotated else y, w, h] not in field[group]:
-                return None
-    return rotated
 
 
 def routes(records):
