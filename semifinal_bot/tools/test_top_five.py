@@ -267,6 +267,29 @@ class TopFiveTests(unittest.TestCase):
         old[-1]["score"] = [1, 6]
         self.assertFalse(options(board, old + run, own, goal_rank=1))
 
+    def test_one_round_loss_requires_a_prior_win_and_new_positive_form(self):
+        board = snapshot(3)
+        own, rival = board["rows"]
+        own["rank"], rival["name"] = 5, "close"
+        history = [dict(opponent="close", kind="ranked", finished_at=i,
+                        result="win" if i == 0 else "loss", score=s)
+                   for i, s in enumerate(([6, 5], [3, 6], [3, 6], [4, 6], [3, 6], [5, 6]))]
+        later = [dict(opponent=name, kind="ranked", result="win", score=[6, 2],
+                      finished_at=i+6) for i, name in enumerate(("a", "b"))]
+        self.assertFalse(options(board, history + later[:1], own, goal_rank=1))
+        self.assertFalse(options(board, history[1:] + later, own, goal_rank=1))
+        self.assertFalse(options(board, history + later + [dict(later[1], finished_at=9)],
+                                 own, goal_rank=1))
+        self.assertEqual(options(board, history + later, own, goal_rank=1), [rival])
+        self.assertFalse(options(board, history + later, own))
+        self.assertFalse(options(board, history + later + [dict(history[-1], finished_at=9)],
+                                 own, goal_rank=1))
+        for m in later:
+            m["score"] = [6, 5]
+        recent_loss = dict(opponent="c", kind="ranked", result="loss",
+                           score=[0, 6], finished_at=5.5)
+        self.assertFalse(options(board, history + later + [recent_loss], own, goal_rank=1))
+
     def test_retest_keeps_locks_and_prioritizes_recent_winners(self):
         board = snapshot(4)
         own, rival = board["rows"]

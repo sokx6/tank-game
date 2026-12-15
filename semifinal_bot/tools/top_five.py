@@ -83,7 +83,8 @@ def rematch_after_progress(recent, matches):
 
     Require either a close last series or a winning head-to-head record.
     Each new loss starts the evidence window over. Old wins before that
-    match do not count, and repeated wins must span three opponents.
+    match do not count toward subsequent form. A one-round loss to a
+    previously beaten rival can be retested after two distinct wins.
     """
     last = recent[0]
     cutoff = last.get("finished_at")
@@ -97,6 +98,16 @@ def rematch_after_progress(recent, matches):
                     and (m.get("finished_at") or 0) > cutoff
                     and m.get("result") in ("win", "loss", "draw")),
                    key=lambda m: m["finished_at"], reverse=True)
+    # A 5-6 with an earlier head-to-head win is different from repeatedly
+    # losing by a wide margin. Require consecutive official series wins
+    # against different teams and positive round balance since that loss.
+    if (previous and tuple(last["score"]) == (5, 6) and len(later) >= 2
+            and all(m["result"] == "win" and m.get("opponent") and m.get("score")
+                    for m in later[:2])
+            and later[0]["opponent"] != later[1]["opponent"]
+            and all(m.get("score") for m in later[:5])
+            and sum(m["score"][0] - m["score"][1] for m in later[:5]) > 0):
+        return True
     wins = {m["opponent"] for m in later[:5] if m["result"] == "win" and m.get("opponent")}
     return len(wins) >= 3 and sum(m["result"] == "win" for m in later[:5]) >= 4
 
