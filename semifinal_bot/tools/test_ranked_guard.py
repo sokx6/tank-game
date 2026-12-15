@@ -3,7 +3,9 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from site_ops import BASE, STANDINGS, SUBMISSIONS, ChallengeBlocked, check_challenge, start_ranked
+import requests
+
+from site_ops import BASE, STANDINGS, SUBMISSIONS, ChallengeBlocked, check_challenge, connect, start_ranked
 
 
 def snapshot(rank=5):
@@ -14,6 +16,39 @@ def snapshot(rank=5):
 
 
 class RankedGuardTests(unittest.TestCase):
+    @patch("site_ops.Path.read_text", return_value="账号：sample\n密码：sample")
+    @patch("site_ops.time.sleep")
+    @patch("site_ops.requests.Session")
+    def test_gateway_retry_is_limited_to_login(self, factory, sleep, _read):
+        failed, recovered = Mock(), Mock()
+        factory.side_effect = [failed, recovered]
+        failed.post.return_value.raise_for_status.side_effect = requests.HTTPError(
+            response=Mock(status_code=503))
+        recovered.post.return_value.json.return_value = {"token": "test"}
+        recovered.headers = {}
+        self.assertIs(connect(), recovered)
+        self.assertEqual(recovered.headers["Authorization"], "Bearer test")
+        failed.close.assert_called_once()
+        sleep.assert_called_once_with(10)
+        for session in (failed, recovered):
+            self.assertEqual(session.post.call_count, 1)
+            self.assertEqual(session.post.call_args.args, (BASE + "/api/login",))
+
+    @patch("site_ops.Path.read_text", return_value="账号：sample\n密码：sample")
+    @patch("site_ops.time.sleep")
+    @patch("site_ops.requests.Session")
+    def test_rejected_login_stops_and_outage_retries_are_bounded(self, factory, sleep, _read):
+        for status, count in ((401, 1), (403, 1), (429, 1), (503, 4)):
+            with self.subTest(status=status):
+                factory.reset_mock()
+                sleep.reset_mock()
+                factory.return_value.post.return_value.raise_for_status.side_effect = requests.HTTPError(
+                    response=Mock(status_code=status))
+                with self.assertRaises(requests.HTTPError):
+                    connect()
+                self.assertEqual(factory.call_count, count)
+                self.assertEqual(sleep.call_count, count - 1)
+
     def test_first_place_mode_never_extends_the_opponent_pool_past_fifth(self):
         for own in range(1, 8):
             for rival in range(1, 8):

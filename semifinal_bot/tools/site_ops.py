@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import time
 from pathlib import Path
 
 import requests
@@ -68,15 +69,31 @@ def connect() -> requests.Session:
     password = re.search(r"密码\s*[：:]\s*`?([^`\s]+)", credentials)
     if username is None or password is None:
         raise ValueError("无法从本地私有配置读取登录信息")
-    session = requests.Session()
-    response = session.post(
-        BASE + "/api/login",
-        json={"username": username.group(1), "password": password.group(1)},
-        timeout=20,
-    )
-    response.raise_for_status()
-    session.headers["Authorization"] = "Bearer " + response.json()["token"]
-    return session
+    # A gateway outage just after queueing must not lose a pending review.
+    # Keep retries local to login so no challenge or upload can be resent.
+    backoff = (0, 10, 30, 60)
+    for attempt, delay in enumerate(backoff, 1):
+        if delay:
+            time.sleep(delay)
+        session = requests.Session()
+        try:
+            response = session.post(
+                BASE + "/api/login",
+                json={"username": username.group(1), "password": password.group(1)},
+                timeout=20,
+            )
+            response.raise_for_status()
+            session.headers["Authorization"] = "Bearer " + response.json()["token"]
+            return session
+        except requests.RequestException as exc:
+            session.close()
+            status = exc.response.status_code if exc.response is not None else None
+            transient = status in (502, 503, 504) or isinstance(exc, (requests.Timeout, requests.ConnectionError))
+            if attempt == len(backoff) or not transient or isinstance(exc, requests.exceptions.SSLError):
+                raise
+        except (ValueError, KeyError, TypeError):
+            session.close()
+            raise
 
 
 def request(session: requests.Session, method: str, path: str, **kwargs) -> requests.Response:
