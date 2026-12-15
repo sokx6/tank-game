@@ -1,4 +1,4 @@
-"""Final shield on the tree-lined avenue, 4GBLKG round 6."""
+"""Final shield on the avenue (4GBLKG) and behind the garden wall (VZLWSY)."""
 
 import unittest
 from contextlib import closing
@@ -31,6 +31,55 @@ def volley(version, dx, side, locks=0):
             if tower.hp < hp:
                 impacts.append(arena.tick)
     return impacts
+
+
+def garden_volley(version, side, dy, solo):
+    """Reconstruct our vehicles after the final pulse in VZLWSY game 6."""
+    arena = field(5)
+    arena.tick = 289
+    start = (
+        (8.62, 12.727 + dy, 86, 72., 195.5, 5),
+        (14.307, 17.084, 100, 191.75, 211.47, 0),
+        (12.626, 12.929, 69.7, 7.98, 187.98, 30),
+    )
+    for tank in arena.tanks:
+        if tank.side != side or (solo and tank.role != "scout"):
+            tank.hp, tank.respawn = 0, 999
+            continue
+        tank.x, tank.y, tank.hp, tank.h, tank.turret_heading, tank.reload = start[tank.id % 3]
+        if not side:
+            tank.x, tank.y = 36 - tank.x, 24 - tank.y
+            tank.h += 180
+            tank.turret_heading += 180
+        tank.boost_ready_at = 331
+    for tower in arena.towers:
+        tower.hp, tower.shields_used, tower.shield_until = 75, 3, 319
+    target = arena.towers[1 - side]
+    hits = []
+    with closing(NativePlayer(version, side)) as player:
+        while arena.tick < 338 and arena.result is None:
+            hp = target.hp
+            arena.step(player.decide(arena))
+            if target.hp < hp:
+                hits.append((arena.tick, hp - target.hp))
+    return hits
+
+
+class GardenPairTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        for version in ("v298", "v299"):
+            build_native(version)
+
+    def test_shorten_reload_run_at_wall_without_delaying_teammates(self):
+        opening = [(319, 26), (320, 16), (324, 32)]
+        for side in (0, 1):
+            for dy in (0, .15, -.15):
+                with self.subTest(side=side, dy=dy):
+                    self.assertEqual(garden_volley("v298", side, dy, True), [(319, 10), (334, 10)])
+                    self.assertEqual(garden_volley("v299", side, dy, True), [(319, 10), (329, 10)])
+                    self.assertEqual(garden_volley("v298", side, dy, False), opening + [(333, 1)])
+                    self.assertEqual(garden_volley("v299", side, dy, False), opening + [(329, 1)])
 
 
 class FinalPairTests(unittest.TestCase):
