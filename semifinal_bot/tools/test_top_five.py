@@ -207,6 +207,40 @@ class TopFiveTests(unittest.TestCase):
         self.assertIsNone(step(session, {"room": None, "team": 80}))
         session.post.assert_not_called()
 
+    @patch("top_five.get_json")
+    def test_first_place_stops_before_publish(self, get):
+        board = snapshot(2)
+        board["rows"][0].update(rank=1, rating=2000)
+        get.side_effect = [{"rows": []}, board]
+        session = Mock()
+        st = dict(room=None, team=80, goal_rank=1, candidate="v275")
+        self.assertIsNone(step(session, st))
+        session.put.assert_not_called()
+        session.post.assert_not_called()
+
+    @patch("top_five.log")
+    @patch("top_five.start_ranked")
+    @patch("top_five.activated", return_value=({"id": 1228}, []))
+    @patch("top_five.series_history")
+    @patch("top_five.get_json")
+    def test_explicit_first_place_goal_reaches_final_rank_check(self, get, history, active, start, log):
+        board = snapshot(1)
+        own, rival = board["rows"]
+        own.update(rank=2, rating=1950)
+        rival.update(name="rival")
+        board["challenge"]["quota"].update(resets_at=20)
+        get.side_effect = [{"rows": []}, board]
+        history.return_value = [dict(kind="ranked", result="win", score=[6, 4], opponent="rival")]
+        reply = Mock(status_code=200)
+        reply.json.return_value = {"code": "room"}
+        start.return_value = reply, own, rival
+        st = dict(room=None, team=80, version="v274", submission=1228, official=[1116],
+                  goal_rank=1, count=0, max_new=1, reset=20)
+        session = Mock()
+        self.assertEqual(step(session, st), 25)
+        start.assert_called_once_with(session, 1228, 34, goal_rank=1)
+        self.assertEqual((st["count"], st["room"]), (1, "room"))
+
     def test_five_recent_losses_outweigh_earlier_win(self):
         board = snapshot()
         own, other = board["rows"]

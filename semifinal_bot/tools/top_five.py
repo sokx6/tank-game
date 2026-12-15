@@ -17,7 +17,7 @@ from build import BUILD, ROOT as BOT, build
 from learn_openings import book, export, observed_outcomes, revise
 from review_ranked import CACHE, review
 from series_report import OUTPUT, show
-from site_ops import (BASE, STANDINGS, SUBMISSIONS, ChallengeBlocked, check_challenge,
+from site_ops import (BASE, RANKED_TARGET, STANDINGS, SUBMISSIONS, ChallengeBlocked, check_challenge,
                       connect, get_json, start_ranked, top_five_target)
 from versioning import copy_version
 
@@ -78,14 +78,14 @@ def series_history(matches, team, folders):
     return history
 
 
-def options(board, matches, own):
+def options(board, matches, own, *, goal_rank=RANKED_TARGET):
     """Use only recent competitive series. Prefer series wins and close finishes."""
     pool = []
     proven = set()
     state = board["challenge"]
     quota = state["quota"]
     for row in board["rows"]:
-        if not top_five_target(own, row):
+        if not top_five_target(own, row, goal_rank=goal_rank):
             continue
         if (row["team_id"] not in state["ready"] or
                 quota["pairs"].get(str(row["team_id"]), 0) >= quota["pair_limit"]):
@@ -110,7 +110,7 @@ def options(board, matches, own):
         if any(m["result"] == "win" for m in recent[:3]):
             proven.add(row["team_id"])
         try:
-            check_challenge(board, own["team_id"], row["team_id"])
+            check_challenge(board, own["team_id"], row["team_id"], goal_rank=goal_rank)
         except ChallengeBlocked:
             continue
         weights = [.7 ** n for n in range(len(recent))]
@@ -260,6 +260,7 @@ def pending_review(finished, st):
 
 
 def step(session, st):
+    goal = st.get("goal_rank", RANKED_TARGET)
     matches = get_json(session, MATCHES)["rows"]
     board = get_json(session, STANDINGS)
     own = next(row for row in board["rows"] if row["team_id"] == st["team"])
@@ -268,7 +269,7 @@ def step(session, st):
     st.update(rank=own["rank"], rating=own["rating"], used=q["used"], checked=time.time())
     finished = [m for m in matches if m.get("kind") == "ranked" and m.get("finished_at") and not m.get("live")]
     row = pending_review(finished, st)
-    if row and st.get("candidate") and own["rank"] > 5 and not st.get("room"):
+    if row and st.get("candidate") and own["rank"] > goal and not st.get("room"):
         # When several incoming matches settled while offline, check each
         # candidate on the site before starting work on the next replay.
         # Those matches were already played with the previous daily build.
@@ -298,7 +299,7 @@ def step(session, st):
             # The server freezes a started BO11. If a previous review is
             # ready, set the next daily version now so repeated challenges
             # cannot keep the old build for the entire evening.
-            if own["rank"] > 5 and st.get("candidate") and current.get("status") == "playing":
+            if own["rank"] > goal and st.get("candidate") and current.get("status") == "playing":
                 versions = st.setdefault("locked_versions", {})
                 versions.setdefault(code, dict(version=st["version"], submission=st["submission"]))
                 save(CONTROL / "state.json", st)
@@ -321,7 +322,7 @@ def step(session, st):
         log("reviewed", version=locked["version"], submission=locked["submission"],
             room=row["room"], score=row["score"],
             opponent=row["opponent"], rank=own["rank"], rating=own["rating"], used=q["used"])
-        if own["rank"] <= 5:
+        if own["rank"] <= goal:
             st.update(reviewed=row["finished_at"], room=None)
             return None
         base = st.get("candidate") or st["version"]
@@ -338,7 +339,7 @@ def step(session, st):
         st.get("locked_versions", {}).pop(row["room"], None)
         st.update(reviewed=row["finished_at"], room=None, candidate=candidate)
         return 0
-    if own["rank"] <= 5:
+    if own["rank"] <= goal:
         return None
     if st.get("candidate"):
         return 0 if publish(session, st) else 15
@@ -353,7 +354,7 @@ def step(session, st):
         log("limit", used=q["used"], rank=own["rank"])
         return None
     history = series_history(finished, st["team"], (OUTPUT, OUTPUT.parent/"ranked-iterations"))
-    eligible = options(board, history, own)
+    eligible = options(board, history, own, goal_rank=goal)
     if not eligible:
         return 45
     daily, _ = activated(session, st["official"])
@@ -362,7 +363,7 @@ def step(session, st):
     if (CONTROL / "stop").exists():
         return None
     try:
-        reply, own, other = start_ranked(session, st["submission"], eligible[0]["team_id"])
+        reply, own, other = start_ranked(session, st["submission"], eligible[0]["team_id"], goal_rank=goal)
     except ChallengeBlocked:
         return 20
     if reply.status_code in (409, 429):
@@ -379,6 +380,8 @@ def main():
     parser.add_argument("--after")
     parser.add_argument("--submission", type=int)
     parser.add_argument("--max-new", type=int, help="New BO11s to initiate after the first review")
+    parser.add_argument("--goal-rank", type=int, choices=range(1, RANKED_TARGET + 1),
+                        help="Stop at this rank (default 5, preserved on resume). Opponents must rank higher and in the top five.")
     parser.add_argument("--draft", help="Use this unpublished C++ draft for the next reviewed series")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--across-reset", action="store_true",
@@ -424,6 +427,8 @@ def main():
             st = dict(room=args.after, team=team, version=version, submission=daily["id"], reviewed=0,
                       official=[r["id"] for r in rows if r["activated_at"]], max_new=args.max_new or 0,
                       count=0, reset=board["challenge"]["quota"]["resets_at"])
+        if args.goal_rank is not None:
+            st["goal_rank"] = args.goal_rank
         if args.draft:
             if not st.get("room") or st.get("candidate") or not re.fullmatch(r"v\d+", args.draft):
                 parser.error("A draft requires a pending review and no unfinished candidate")

@@ -14,6 +14,32 @@ def snapshot(rank=5):
 
 
 class RankedGuardTests(unittest.TestCase):
+    def test_first_place_mode_never_extends_the_opponent_pool_past_fifth(self):
+        for own in range(1, 8):
+            for rival in range(1, 8):
+                board = snapshot(rival)
+                board["rows"][0]["rank"] = own
+                with self.subTest(own=own, rival=rival):
+                    if rival < own and rival <= 5:
+                        self.assertEqual(check_challenge(board, 80, 34, goal_rank=1)[1]["rank"], rival)
+                    else:
+                        with self.assertRaises(ChallengeBlocked):
+                            check_challenge(board, 80, 34, goal_rank=1)
+        for invalid in (0, True, None, 6):
+            with self.assertRaises(ChallengeBlocked):
+                check_challenge(snapshot(), 80, 34, goal_rank=invalid)
+
+    @patch("site_ops.get_json")
+    def test_rank_is_checked_again_within_top_five(self, get):
+        board = snapshot(3)
+        board["rows"][0]["rank"] = 3
+        get.side_effect = [{"user": {"id": 80}}, {"rows": [{"id": 123, "practice_activated_at": 1}]},
+                           board]
+        session = Mock()
+        with self.assertRaises(ChallengeBlocked):
+            start_ranked(session, 123, 34, goal_rank=1)
+        session.post.assert_not_called()
+
     def test_ranks(self):
         for rank in range(1, 6):
             self.assertEqual(check_challenge(snapshot(rank), 80, 34)[1]["rank"], rank)
