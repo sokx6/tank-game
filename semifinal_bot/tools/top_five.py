@@ -78,6 +78,29 @@ def series_history(matches, team, folders):
     return history
 
 
+def rematch_after_progress(recent, matches):
+    """Use an intervening run of official wins to reconsider an older loss.
+
+    Require either a close last series or a winning head-to-head record.
+    Each new loss starts the evidence window over. Old wins before that
+    match do not count, and repeated wins must span three opponents.
+    """
+    last = recent[0]
+    cutoff = last.get("finished_at")
+    if not cutoff or last["result"] != "loss":
+        return False
+    close = last["score"][0] >= 4 and last["score"][1] - last["score"][0] <= 2
+    previous = sum(m["result"] == "win" for m in recent)
+    if not close and (previous < 3 or previous * 2 <= len(recent)):
+        return False
+    later = sorted((m for m in matches if m.get("kind") == "ranked"
+                    and (m.get("finished_at") or 0) > cutoff
+                    and m.get("result") in ("win", "loss", "draw")),
+                   key=lambda m: m["finished_at"], reverse=True)
+    wins = {m["opponent"] for m in later[:5] if m["result"] == "win" and m.get("opponent")}
+    return len(wins) >= 3 and sum(m["result"] == "win" for m in later[:5]) >= 4
+
+
 def options(board, matches, own, *, goal_rank=RANKED_TARGET):
     """Use only recent competitive series. Prefer series wins and close finishes."""
     pool = []
@@ -96,18 +119,16 @@ def options(board, matches, own, *, goal_rank=RANKED_TARGET):
                         key=lambda m: m.get("finished_at") or 0, reverse=True)[:6]
         if not recent:
             continue
-        # One old win should not keep a losing rematch loop alive.
-        if len(recent) >= 5 and all(m["result"] == "loss" for m in recent[:5]):
-            continue
         margins = [m["score"][0] - m["score"][1] for m in recent]
-        if max(margins[:3]) < -2 and all(m["result"] != "win" for m in recent):
-            continue
-        if len(margins) >= 2 and max(margins[:2]) <= -4:
+        poor_run = ((len(recent) >= 5 and all(m["result"] == "loss" for m in recent[:5]))
+                    or (max(margins[:3]) < -2 and all(m["result"] != "win" for m in recent))
+                    or (len(margins) >= 2 and max(margins[:2]) <= -4))
+        if poor_run and not (goal_rank == 1 and rematch_after_progress(recent, matches)):
             continue
         # A busy rival or a short cooldown should not push us into a run
         # of rematches against teams we have only lost to. Recheck ranks
         # and the per-team allowance on the next poll.
-        if any(m["result"] == "win" for m in recent[:3]):
+        if not poor_run and any(m["result"] == "win" for m in recent[:3]):
             proven.add(row["team_id"])
         try:
             check_challenge(board, own["team_id"], row["team_id"], goal_rank=goal_rank)

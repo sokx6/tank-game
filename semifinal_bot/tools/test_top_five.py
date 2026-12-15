@@ -252,6 +252,39 @@ class TopFiveTests(unittest.TestCase):
         history.append(dict(history[0], finished_at=7))
         self.assertEqual(options(board, history, own), [other])
 
+    def test_reconsider_a_close_loss_only_after_new_wins_across_teams(self):
+        board = snapshot(1)
+        own, rival = board["rows"]
+        own["rank"], rival["name"] = 4, "rival"
+        old = [dict(opponent="rival", kind="ranked", finished_at=i, result="loss",
+                    score=[4 if i == 5 else 1, 6]) for i in range(1, 6)]
+        run = [dict(opponent=name, kind="ranked", finished_at=6+i,
+                    result="win", score=[6, 2]) for i, name in enumerate("abca")]
+        self.assertFalse(options(board, old + run[:-1], own, goal_rank=1))
+        self.assertFalse(options(board, old + [dict(m, opponent="a") for m in run], own, goal_rank=1))
+        self.assertEqual(options(board, old + run, own, goal_rank=1), [rival])
+        self.assertFalse(options(board, old + run + [dict(old[-1], finished_at=11)], own, goal_rank=1))
+        old[-1]["score"] = [1, 6]
+        self.assertFalse(options(board, old + run, own, goal_rank=1))
+
+    def test_retest_keeps_locks_and_prioritizes_recent_winners(self):
+        board = snapshot(4)
+        own, rival = board["rows"]
+        rival["name"] = "rival"
+        past = [dict(opponent="rival", kind="ranked", finished_at=i+1,
+                     result="win" if i < 4 else "loss", score=[6, 2] if i < 4 else [1, 6])
+                for i in range(6)]
+        past.extend(dict(opponent=n, kind="ranked", finished_at=i+7,
+                         result="win", score=[6, 2]) for i, n in enumerate("abca"))
+        self.assertFalse(options(board, past, own))
+        self.assertEqual(options(board, past, own, goal_rank=1), [rival])
+        board["challenge"]["locked"] = [34]
+        self.assertFalse(options(board, past, own, goal_rank=1))
+        board["challenge"]["locked"] = []
+        board["challenge"]["ready"].append(50)
+        board["rows"].append(dict(team_id=50, rank=3, name="a"))
+        self.assertEqual(options(board, past, own, goal_rank=1), [board["rows"][-1]])
+
     def test_prefer_recent_win_over_unproven_rematch_during_cooldown(self):
         board = snapshot()
         own, other = board["rows"]
