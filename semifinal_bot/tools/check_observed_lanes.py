@@ -16,6 +16,19 @@ from search_team_lanes import CACHE, MAPS, RESULTS, build_native, build_trial, t
 from trace_recovery import live_opening
 
 
+def distinct_lanes(lanes):
+    """Count identical inputs to the local driver once across ranked rooms."""
+    seen = set()
+    for row in lanes:
+        # Match the .001 cell quantization used by search_team_lanes.install.
+        paths = tuple((role, tuple(float(f"{v:.3f}") for point in points for v in point))
+                      for role, points in sorted(row["paths"].items()))
+        key = row["map"], row["side"], paths
+        if key not in seen:
+            seen.add(key)
+            yield row
+
+
 def openings(rooms, winner, both):
     observations = {}
     for path in RESULTS.glob("?" * 32 + ".json"):
@@ -72,12 +85,18 @@ def main():
     parser.add_argument("--winner", required=True)
     parser.add_argument("--rooms", nargs="+", required=True)
     parser.add_argument("--mirror", action="store_true")
+    parser.add_argument("--unique", action="store_true",
+                        help="Count each map, side and set of recorded paths once")
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Choose a new output file")
     lanes = list(openings(args.rooms, args.winner, args.mirror))
+    if args.unique:
+        observed = len(lanes)
+        lanes = list(distinct_lanes(lanes))
+        print(f"{len(lanes)} distinct driver inputs from {observed} observations")
     if not lanes:
         parser.error("No suitable winning lanes")
     results = list(compare(args.versions, args.drivers, lanes, args.workers))
