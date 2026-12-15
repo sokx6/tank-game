@@ -78,7 +78,7 @@ def series_history(matches, team, folders):
     return history
 
 
-def rematch_after_progress(recent, matches):
+def rematch_after_progress(recent, matches, head_to_head=()):
     """Use an intervening run of official wins to reconsider an older loss.
 
     Require either a close last series or a winning head-to-head record.
@@ -92,12 +92,20 @@ def rematch_after_progress(recent, matches):
         return False
     close = last["score"][0] >= 4 and last["score"][1] - last["score"][0] <= 2
     previous = sum(m["result"] == "win" for m in recent)
-    if not close and (previous < 3 or previous * 2 <= len(recent)):
-        return False
     later = sorted((m for m in matches if m.get("kind") == "ranked"
                     and (m.get("finished_at") or 0) > cutoff
                     and m.get("result") in ("win", "loss", "draw")),
                    key=lambda m: m["finished_at"], reverse=True)
+    # A long winning record can justify one retest after a major rebuild.
+    # Only results since the most recent loss count as evidence of progress.
+    if len(head_to_head) == 10 and sum(m["result"] == "win" for m in head_to_head) >= 6:
+        decisive = [m for m in later[:8] if m["result"] == "win" and m.get("opponent")
+                    and m.get("score") and m["score"][0] - m["score"][1] >= 2]
+        if (len(decisive) >= 5 and len({m["opponent"] for m in decisive}) >= 2
+                and later[0]["result"] == "win"):
+            return True
+    if not close and (previous < 3 or previous * 2 <= len(recent)):
+        return False
     # A 5-6 with an earlier head-to-head win is different from repeatedly
     # losing by a wide margin. Require consecutive official series wins
     # against different teams and positive round balance since that loss.
@@ -124,17 +132,18 @@ def options(board, matches, own, *, goal_rank=RANKED_TARGET):
         if (row["team_id"] not in state["ready"] or
                 quota["pairs"].get(str(row["team_id"]), 0) >= quota["pair_limit"]):
             continue
-        recent = sorted((m for m in matches if m.get("kind") == "ranked" and m.get("opponent") == row["name"]
+        head_to_head = sorted((m for m in matches if m.get("kind") == "ranked" and m.get("opponent") == row["name"]
                          and m.get("opponent_id", row["team_id"]) == row["team_id"]
                          and m.get("result") in ("win", "draw", "loss") and m.get("score")),
-                        key=lambda m: m.get("finished_at") or 0, reverse=True)[:6]
+                        key=lambda m: m.get("finished_at") or 0, reverse=True)[:10]
+        recent = head_to_head[:6]
         if not recent:
             continue
         margins = [m["score"][0] - m["score"][1] for m in recent]
         poor_run = ((len(recent) >= 5 and all(m["result"] == "loss" for m in recent[:5]))
                     or (max(margins[:3]) < -2 and all(m["result"] != "win" for m in recent))
                     or (len(margins) >= 2 and max(margins[:2]) <= -4))
-        if poor_run and not (goal_rank == 1 and rematch_after_progress(recent, matches)):
+        if poor_run and not (goal_rank == 1 and rematch_after_progress(recent, matches, head_to_head)):
             continue
         # A busy rival or a short cooldown should not push us into a run
         # of rematches against teams we have only lost to. Recheck ranks

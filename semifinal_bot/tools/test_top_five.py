@@ -237,7 +237,8 @@ class TopFiveTests(unittest.TestCase):
         st = dict(room=None, team=80, version="v274", submission=1228, official=[1116],
                   goal_rank=1, count=0, max_new=1, reset=20)
         session = Mock()
-        self.assertEqual(step(session, st), 25)
+        with tempfile.TemporaryDirectory() as tmp, patch("top_five.CONTROL", Path(tmp)):
+            self.assertEqual(step(session, st), 25)
         start.assert_called_once_with(session, 1228, 34, goal_rank=1)
         self.assertEqual((st["count"], st["room"]), (1, "room"))
 
@@ -289,6 +290,24 @@ class TopFiveTests(unittest.TestCase):
         recent_loss = dict(opponent="c", kind="ranked", result="loss",
                            score=[0, 6], finished_at=5.5)
         self.assertFalse(options(board, history + later + [recent_loss], own, goal_rank=1))
+
+    def test_long_record_retest_expires_at_next_loss(self):
+        board = snapshot(4)
+        own, rival = board["rows"]
+        rival["name"] = "rival"
+        past = [dict(opponent="rival", kind="ranked", finished_at=i+1,
+                     result="win" if i < 6 else "loss", score=[6, 2] if i < 6 else [0, 6])
+                for i in range(10)]
+        run = [dict(opponent=n, kind="ranked", finished_at=i+11, result="win", score=[6, 3])
+               for i, n in enumerate("aabaa")]
+        self.assertFalse(options(board, past + run[:-1], own, goal_rank=1))
+        self.assertFalse(options(board, past[1:] + run, own, goal_rank=1))
+        self.assertFalse(options(board, past + [dict(m, opponent="a") for m in run], own, goal_rank=1))
+        self.assertFalse(options(board, past + run, own))
+        self.assertEqual(options(board, past + run, own, goal_rank=1), [rival])
+        self.assertFalse(options(board, past + run + [dict(past[-1], finished_at=17)], own, goal_rank=1))
+        board["challenge"]["locked"] = [34]
+        self.assertFalse(options(board, past + run, own, goal_rank=1))
 
     def test_retest_keeps_locks_and_prioritizes_recent_winners(self):
         board = snapshot(4)
