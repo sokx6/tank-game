@@ -81,12 +81,14 @@ def series_history(matches, team, folders):
 def options(board, matches, own):
     """Use only recent competitive series. Prefer series wins and close finishes."""
     pool = []
+    proven = set()
+    state = board["challenge"]
+    quota = state["quota"]
     for row in board["rows"]:
         if not top_five_target(own, row):
             continue
-        try:
-            check_challenge(board, own["team_id"], row["team_id"])
-        except ChallengeBlocked:
+        if (row["team_id"] not in state["ready"] or
+                quota["pairs"].get(str(row["team_id"]), 0) >= quota["pair_limit"]):
             continue
         recent = sorted((m for m in matches if m.get("kind") == "ranked" and m.get("opponent") == row["name"]
                          and m.get("opponent_id", row["team_id"]) == row["team_id"]
@@ -102,11 +104,21 @@ def options(board, matches, own):
             continue
         if len(margins) >= 2 and max(margins[:2]) <= -4:
             continue
+        # A busy rival or a short cooldown should not push us into a run
+        # of rematches against teams we have only lost to. Recheck ranks
+        # and the per-team allowance on the next poll.
+        if any(m["result"] == "win" for m in recent[:3]):
+            proven.add(row["team_id"])
+        try:
+            check_challenge(board, own["team_id"], row["team_id"])
+        except ChallengeBlocked:
+            continue
         weights = [.7 ** n for n in range(len(recent))]
         score = sum(w * gap for gap, w in zip(margins, weights)) / sum(weights)
         won = sum(m["result"] == "win" for m in recent)
         pool.append((score + won / len(recent), row))
-    return [row for _, row in sorted(pool, key=lambda p: p[0], reverse=True)]
+    return [row for _, row in sorted(pool, key=lambda p: p[0], reverse=True)
+            if not proven or row["team_id"] in proven]
 
 
 def next_candidate(version, games, team, draft=None):

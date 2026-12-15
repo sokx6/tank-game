@@ -6,11 +6,28 @@ from unittest.mock import Mock, patch
 
 import websocket
 
-from review_ranked import review
-from tower_timeline import player_frames
+from review_ranked import load_game, reserve_player, review
+from tower_timeline import ViewerBusy, player_frames
 
 
 class ReplayBusyTests(unittest.TestCase):
+    @patch("review_ranked.player_frames")
+    def test_local_fetch_reservation_allows_cached_games(self, frames):
+        session = Mock(headers={"Authorization": "Bearer test"})
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("review_ranked.VIEWER_LOCK", Path(tmp) / "viewer.lock"), \
+                patch("review_ranked.CACHE", Path(tmp) / "review"):
+            with reserve_player():
+                with self.assertRaises(ViewerBusy):
+                    load_game(session, "a" * 32, 1)
+                frames.assert_not_called()
+            data = [{"frame": {"result": {"winner": 0}}}]
+            frames.return_value = data
+            self.assertEqual(load_game(session, "a" * 32, 1), data)
+            with reserve_player():
+                self.assertEqual(load_game(session, "a" * 32, 1), data)
+            frames.assert_called_once()
+
     @patch("tower_timeline.websocket.create_connection")
     @patch("review_ranked.get_json")
     def test_busy_viewer_defers_series_without_per_game_retries(self, get, connect):

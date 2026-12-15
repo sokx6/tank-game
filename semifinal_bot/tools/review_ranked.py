@@ -18,13 +18,14 @@ from tower_timeline import ViewerBusy, player_frames
 
 
 CACHE = ROOT / ".local/semifinal/review"
+VIEWER_LOCK = CACHE.parent / "replay-player.lock"
 
 
 @contextmanager
 def reserve_player():
     """Leave cached games readable while another process fetches a replay."""
-    CACHE.mkdir(parents=True, exist_ok=True)
-    with (CACHE / "viewer.lock").open("a+b") as lock:
+    VIEWER_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with VIEWER_LOCK.open("a+b") as lock:
         lock.seek(0)
         try:
             if os.name == "nt":

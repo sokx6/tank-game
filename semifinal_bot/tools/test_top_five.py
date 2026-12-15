@@ -218,6 +218,28 @@ class TopFiveTests(unittest.TestCase):
         history.append(dict(history[0], finished_at=7))
         self.assertEqual(options(board, history, own), [other])
 
+    def test_prefer_recent_win_over_unproven_rematch_during_cooldown(self):
+        board = snapshot()
+        own, other = board["rows"]
+        other["name"] = "close"
+        proven = dict(team_id=47, rank=4, name="proven")
+        board["rows"].append(proven)
+        state = board["challenge"]
+        state["ready"].append(47)
+        history = [dict(opponent="close", kind="ranked", score=[5, 6], result="loss"),
+                   dict(opponent="proven", kind="ranked", score=[6, 2], result="win")]
+        self.assertEqual(options(board, history, own), [proven])
+        state["locked"] = [47]
+        self.assertEqual(options(board, history, own), [])
+        state["locked"] = []
+        state["quota"]["opponents"]["47"] = 55
+        self.assertEqual(options(board, history, own), [])
+        state["quota"]["pairs"]["47"] = 10
+        self.assertEqual(options(board, history, own), [other])
+        state["quota"]["pairs"].clear()
+        proven["rank"] = 6
+        self.assertEqual(options(board, history, own), [other])
+
     def test_failed_side_only(self):
         def row(x):
             return {"map": "board", "side": 0,

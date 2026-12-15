@@ -6,6 +6,7 @@ approach. These games measure sensitivity to traffic, not live win rates.
 import argparse
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -52,6 +53,14 @@ def confirmed(rows, winner):
     return candidate[0] > baseline[0] and candidate[1] > baseline[1]
 
 
+@lru_cache(maxsize=2048)
+def cached_opening(path, modified_ns, size):
+    """Keep just the first 96 ticks of each completed demonstration in memory."""
+    records = json.loads(path.read_bytes())
+    return tuple(dict(lane, winner=records[0]["names"][lane["origin_side"]])
+                 for lane in live_opening(records))
+
+
 def examples(report, *, fields=None):
     # Put the last losing games first. Pool earlier demonstrations from
     # different teams without using an opponent ID at competition time.
@@ -69,11 +78,9 @@ def examples(report, *, fields=None):
             replay = CACHE/f'{path.stem}-{game["game"]}.json'
             if not replay.exists():
                 continue
-            records = json.loads(replay.read_bytes())
-            for lane in live_opening(records):
-                winner = records[0]["names"][lane["origin_side"]]
-                result[lane["map"], lane["side"]].append(
-                    dict(lane, winner=winner, recent=path.stem == latest))
+            stat = replay.stat()
+            for lane in cached_opening(replay, stat.st_mtime_ns, stat.st_size):
+                result[lane["map"], lane["side"]].append(dict(lane, recent=path.stem == latest))
     for key, lanes in broadcasts(CACHE.parent/"live-observations").items():
         for lane in lanes:
             result[key].append(dict(lane, recent=False))

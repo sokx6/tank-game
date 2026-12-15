@@ -62,7 +62,8 @@ class PhaseRouteTests(unittest.TestCase):
         board = snapshot()
         board["rows"][0]["rating"] = 1436.
         get.side_effect = [{"rows": [match]}, board]
-        state = dict(team=80, room="TEST", version="v127", phase_review=True, reviewed=50)
+        state = dict(team=80, room="TEST", version="v127", submission=953,
+                     phase_review=True, reviewed=50)
         self.assertIsNone(step(session, state))
         self.assertEqual(state["reviewed"], 50)
         self.assertEqual(state["room"], "TEST")

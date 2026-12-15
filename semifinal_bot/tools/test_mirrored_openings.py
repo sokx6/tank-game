@@ -1,9 +1,10 @@
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from mirrored_openings import apply_mirrors, confirmed, diverse, pick
+from mirrored_openings import apply_mirrors, cached_opening, confirmed, diverse, examples, pick
 
 
 def games(values):
@@ -11,6 +12,26 @@ def games(values):
 
 
 class OpeningTests(unittest.TestCase):
+    @patch("mirrored_openings.live_opening")
+    def test_reuse_opening_until_replay_changes(self, extract):
+        extract.return_value = [dict(map="field", origin_side=0, side=0)]
+        self.addCleanup(cached_opening.cache_clear)
+        with TemporaryDirectory() as tmp, patch("mirrored_openings.CACHE", Path(tmp)), \
+                patch("mirrored_openings.RESULTS", Path(tmp)):
+            stem = "a" * 32
+            match = dict(match=dict(id=stem, kind="ranked"),
+                         summary=[dict(map="field", game=1, margin=-23)])
+            (Path(tmp) / (stem + ".json")).write_text(json.dumps(match))
+            game = Path(tmp) / (stem + "-1.json")
+            game.write_text(json.dumps([{"names": ["a", "b"]}]))
+            self.assertTrue(examples(match)["field", 0][0]["recent"])
+            match["match"]["id"] = "other"
+            self.assertFalse(examples(match)["field", 0][0]["recent"])
+            extract.assert_called_once()
+            game.write_text(json.dumps([{"names": ["different", "b"]}]))
+            self.assertEqual(examples(match)["field", 0][0]["winner"], "different")
+            self.assertEqual(extract.call_count, 2)
+
     @patch("mirrored_openings.compare", return_value=({}, [], []))
     @patch("mirrored_openings.copy_version")
     def test_no_draft_when_no_winner(self, copy, compare):
