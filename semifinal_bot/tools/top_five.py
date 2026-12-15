@@ -256,6 +256,24 @@ def step(session, st):
     st.update(rank=own["rank"], rating=own["rating"], used=q["used"], checked=time.time())
     finished = [m for m in matches if m.get("kind") == "ranked" and m.get("finished_at") and not m.get("live")]
     row = pending_review(finished, st)
+    if row and st.get("candidate") and own["rank"] > 5 and not st.get("room"):
+        # When several incoming matches settled while offline, check each
+        # candidate on the site before starting work on the next replay.
+        # Those matches were already played with the previous daily build.
+        locked = st.setdefault("locked_versions", {})
+        for m in finished:
+            if m["finished_at"] > st["reviewed"]:
+                locked.setdefault(m["room"], dict(version=st["version"], submission=st["submission"]))
+        current = state["current"]
+        if current:
+            if current.get("status") != "playing":
+                return 15
+            st["incoming"] = code = current["code"]
+            locked.setdefault(code, dict(version=st["version"], submission=st["submission"]))
+            save(CONTROL / "state.json", st)
+            return 0 if publish(session, st, playing=code) else 15
+        save(CONTROL / "state.json", st)
+        return 0 if publish(session, st) else 15
     if row is None and state["current"]:
         current = state["current"]
         code = current["code"]

@@ -1,8 +1,10 @@
 """Review one settled ranked series, caching verified official replay frames."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import math
+import os
 import re
 import time
 from pathlib import Path
@@ -18,6 +20,24 @@ from tower_timeline import ViewerBusy, player_frames
 CACHE = ROOT / ".local/semifinal/review"
 
 
+@contextmanager
+def reserve_player():
+    """Leave cached games readable while another process fetches a replay."""
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with (CACHE / "viewer.lock").open("a+b") as lock:
+        lock.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise ViewerBusy("本机已有进程在读取官网回放") from error
+        yield
+
+
 def load_game(session, match_id, game):
     CACHE.mkdir(parents=True, exist_ok=True)
     path = CACHE / f"{match_id}-{game}.json"
@@ -28,7 +48,8 @@ def load_game(session, match_id, game):
     token = session.headers["Authorization"].removeprefix("Bearer ")
     for attempt in range(3):
         try:
-            records = list(player_frames(token, match_id, game))
+            with reserve_player():
+                records = list(player_frames(token, match_id, game))
             if not records or not records[-1]["frame"].get("result"):
                 raise RuntimeError("回放尚未包含终局帧")
             break

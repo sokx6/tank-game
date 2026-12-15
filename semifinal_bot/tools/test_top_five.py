@@ -10,6 +10,53 @@ from top_five import options, pending_review, series_history, step
 
 
 class TopFiveTests(unittest.TestCase):
+    @patch("top_five.publish", return_value=True)
+    @patch("top_five.save")
+    @patch("top_five.review")
+    @patch("top_five.get_json")
+    def test_track_offline_matches_before_publishing_review(self, get, review, save, publish):
+        board = snapshot()
+        board["rows"][0].update(rating=1590)
+        st = dict(room=None, team=80, reviewed=3, version="v216", submission=1186,
+                  candidate="v217", locked_versions={"first": dict(version="v215", submission=1135)})
+        games = [dict(kind="ranked", room=r, finished_at=t)
+                 for r, t in (("first", 4), ("second", 5), ("done", 3))]
+        get.side_effect = [{"rows": games}, board]
+        session = Mock()
+        self.assertEqual(step(session, st), 0)
+        self.assertEqual(st["reviewed"], 3)
+        self.assertEqual(st["locked_versions"], {
+            "first": dict(version="v215", submission=1135),
+            "second": dict(version="v216", submission=1186)})
+        save.assert_called_once()
+        publish.assert_called_once_with(session, st)
+        review.assert_not_called()
+        session.post.assert_not_called()
+
+    @patch("top_five.publish", return_value=True)
+    @patch("top_five.save")
+    @patch("top_five.get_json")
+    def test_playing_and_older_offline_series_keep_their_builds(self, get, save, publish):
+        board = snapshot()
+        board["rows"][0].update(rating=1592)
+        current = board["challenge"]["current"] = dict(code="live", status="queued")
+        st = dict(room=None, team=80, reviewed=3, version="v217", submission=1187,
+                  candidate="v218", locked_versions={"old": dict(version="v215", submission=1135)})
+        results = [dict(kind="ranked", room="old", finished_at=4)]
+        get.side_effect = [{"rows": results}, board] * 2
+        session = Mock()
+        self.assertEqual(step(session, st), 15)
+        publish.assert_not_called()
+        current["status"] = "playing"
+        self.assertEqual(step(session, st), 0)
+        self.assertEqual(st["incoming"], "live")
+        self.assertEqual(st["locked_versions"]["live"]["submission"], 1187)
+        self.assertEqual(st["locked_versions"]["old"]["submission"], 1135)
+        self.assertEqual(st["reviewed"], 3)
+        save.assert_called_once()
+        publish.assert_called_once_with(session, st, playing="live")
+        session.post.assert_not_called()
+
     @patch("top_five.publish")
     @patch("top_five.save")
     @patch("top_five.log")
