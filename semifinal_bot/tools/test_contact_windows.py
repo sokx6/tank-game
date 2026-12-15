@@ -15,6 +15,13 @@ def frame(health=100, distance=2.0, fire=False, hit=False):
 
 
 class ContactTests(unittest.TestCase):
+    def test_count_heavy_separately_from_assault(self):
+        rows = [frame(), frame(100, fire=True, hit=True)]
+        for i, row in enumerate(rows):
+            row["tanks"].append(dict(id=5, side=1, x=12, y=5, hp=100-16*i))
+        self.assertEqual(contact_window(rows, 0)["likely_hits"], 0)
+        self.assertEqual(contact_window(rows, 0, role="heavy")["likely_hits"], 1)
+
     def test_hit_estimate_requires_fire_event_damage_and_position(self):
         rows = [frame(), frame(84, 1, True, True), frame(68, 1, True),
                 frame(52, 1, False, True), frame(52, 1, True, True)]

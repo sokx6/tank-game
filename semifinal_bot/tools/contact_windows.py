@@ -1,4 +1,4 @@
-"""Compare how often each scout can press the other assault in settled BO11s."""
+"""Compare how often each scout can press the opposing siege vehicles."""
 
 import argparse
 from collections import Counter
@@ -8,19 +8,20 @@ import math
 from replay_race import CACHE, OUTPUT, frames_of
 
 
-def contact_window(frames, side, end=185):
+def contact_window(frames, side, end=185, role="assault"):
     """A same-frame hit is an estimate. Concurrent fire may also cause HP loss."""
     result = Counter()
-    scout_id, runner_id = 3 * side, 3 * (1 - side) + 1
+    scout_id = 3 * side
+    target_id = 3 * (1 - side) + {"assault": 1, "heavy": 2}[role]
     last = -1
     for tick in range(1, min(len(frames), end + 1)):
         frame = frames[tick]
         units = {unit["id"]: unit for unit in frame["tanks"]}
-        scout, runner = units[scout_id], units[runner_id]
-        prior = next(u for u in frames[tick - 1]["tanks"] if u["id"] == runner_id)
-        if scout["hp"] <= 0 or prior["hp"] <= 0 or runner["hp"] > prior["hp"] + 1:
+        scout, target = units[scout_id], units[target_id]
+        prior = next(u for u in frames[tick - 1]["tanks"] if u["id"] == target_id)
+        if scout["hp"] <= 0 or prior["hp"] <= 0 or target["hp"] > prior["hp"] + 1:
             continue
-        gap = math.hypot(scout["x"] - runner["x"], scout["y"] - runner["y"])
+        gap = math.hypot(scout["x"] - target["x"], scout["y"] - target["y"])
         # 0.5 cells to the muzzle + 1.2 cells per tick + 0.42 hit radius.
         if gap > 2.12:
             continue
@@ -33,15 +34,15 @@ def contact_window(frames, side, end=185):
         if not any(e[0] == "fire" and len(e) > 4 and e[4] == scout_id for e in frame["fx"]):
             continue
         result["shots"] += 1
-        if runner["hp"] < prior["hp"] and any(
-            e[0] in ("hit", "kill") and e[1] == runner["side"]
-            and math.hypot(e[2] - runner["x"], e[3] - runner["y"]) < .1 for e in frame["fx"]
+        if target["hp"] < prior["hp"] and any(
+            e[0] in ("hit", "kill") and e[1] == target["side"]
+            and math.hypot(e[2] - target["x"], e[3] - target["y"]) < .1 for e in frame["fx"]
         ):
             result["likely_hits"] += 1
     return result
 
 
-def summarize(rooms, end):
+def summarize(rooms, end, role="assault"):
     selected = set(rooms)
     totals = [Counter(), Counter()]
     games = 0
@@ -57,7 +58,7 @@ def summarize(rooms, end):
             frames = frames_of(records)
             side = int(row["color"] == "blue")
             for own, team in enumerate((side, 1 - side)):
-                totals[own].update(contact_window(frames, team, end))
+                totals[own].update(contact_window(frames, team, end, role))
             games += 1
     if selected:
         raise ValueError(f"Missing ranked reports for {sorted(selected)}")
@@ -68,17 +69,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rooms", nargs="+")
     parser.add_argument("--end", type=int, default=185)
+    parser.add_argument("--role", choices=("assault", "heavy"), default="assault")
     args = parser.parse_args()
     if args.end <= 0:
         parser.error("--end must be positive")
-    games, totals = summarize(args.rooms, args.end)
+    games, totals = summarize(args.rooms, args.end, args.role)
+    role = "突击" if args.role == "assault" else "重装"
     print(f"共 {games} 局，每局统计第 1～{args.end} 帧")
     for name, stats in zip(("我方", "对手"), totals):
         shots = stats["shots"]
         rate = f"{stats['likely_hits'] / shots:.1%}" if shots else "无开火"
         print(f"{name} 近身 {stats['frames']} 帧，分 {stats['entries']} 段，"
               f"其中贴身 {stats['touch']} 帧，近身开火 {shots} 次，"
-              f"同帧对方突击掉血 {stats['likely_hits']} 次，估计命中率 {rate}")
+              f"同帧对方{role}掉血 {stats['likely_hits']} 次，估计命中率 {rate}")
 
 
 if __name__ == "__main__":
