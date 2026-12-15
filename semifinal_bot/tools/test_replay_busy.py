@@ -35,9 +35,13 @@ class ReplayBusyTests(unittest.TestCase):
         connect.return_value.recv_data.return_value = (
             websocket.ABNF.OPCODE_CLOSE, (4409).to_bytes(2, "big"))
         session = Mock(headers={"Authorization": "Bearer test"})
-        with tempfile.TemporaryDirectory() as tmp, patch("review_ranked.CACHE", Path(tmp)):
+        # A live review can hold the real viewer lock. This test exercises
+        # the server's close frame, so it must acquire a separate local lock.
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch("review_ranked.VIEWER_LOCK", Path(tmp) / "viewer.lock"), \
+                patch("review_ranked.CACHE", Path(tmp) / "review"):
             report = review(session, "a"*32)
-            self.assertEqual(list(Path(tmp).iterdir()), [])
+            self.assertEqual(list((Path(tmp) / "review").iterdir()), [])
         self.assertEqual(len(report["rounds"]), 1)
         self.assertIn("replay_error", report["rounds"][0])
         connect.assert_called_once()
