@@ -15,6 +15,18 @@ def frame(health=100, distance=2.0, fire=False, hit=False):
 
 
 class ContactTests(unittest.TestCase):
+    def test_only_first_contact_per_game_contributes_to_latency(self):
+        far = frame(distance=6)
+        early = contact_window([far] * 90 + [frame(), far, frame()], 0)
+        late = contact_window([far] * 91 + [frame()], 0)
+        missed = contact_window([far] * 91 + [frame()], 0, end=90)
+        self.assertEqual(early["entries"], 2)
+        self.assertEqual(missed["games_in_contact"], 0)
+        combined = early + late + missed
+        self.assertEqual(combined["games_in_contact"], 2)
+        self.assertEqual(combined["first_contact_total"], 181)
+        self.assertEqual(combined["early_contact"], 1)
+
     def test_count_heavy_separately_from_assault(self):
         rows = [frame(), frame(100, fire=True, hit=True)]
         for i, row in enumerate(rows):

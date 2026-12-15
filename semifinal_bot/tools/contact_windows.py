@@ -25,6 +25,10 @@ def contact_window(frames, side, end=185, role="assault"):
         # 0.5 cells to the muzzle + 1.2 cells per tick + 0.42 hit radius.
         if gap > 2.12:
             continue
+        if last == -1:
+            result["games_in_contact"] = 1
+            result["first_contact_total"] = tick
+            result["early_contact"] = int(tick <= 90)
         result["frames"] += 1
         if tick != last + 1:
             result["entries"] += 1
@@ -58,7 +62,11 @@ def summarize(rooms, end, role="assault"):
             frames = frames_of(records)
             side = int(row["color"] == "blue")
             for own, team in enumerate((side, 1 - side)):
-                totals[own].update(contact_window(frames, team, end, role))
+                data = contact_window(frames, team, end, role)
+                margin = row["margin"] * (-1 if own else 1)
+                bucket = "reached" if data["games_in_contact"] else "missed"
+                data[bucket + ("_loss" if margin < 0 else "_win" if margin > 0 else "_draw")] += 1
+                totals[own].update(data)
             games += 1
     if selected:
         raise ValueError(f"Missing ranked reports for {sorted(selected)}")
@@ -79,6 +87,13 @@ def main():
     for name, stats in zip(("我方", "对手"), totals):
         shots = stats["shots"]
         rate = f"{stats['likely_hits'] / shots:.1%}" if shots else "无开火"
+        reached = stats["games_in_contact"]
+        first = f"，首次近身平均在第 {stats['first_contact_total'] / reached:.1f} 帧" if reached else ""
+        print(f"{name} 从未近身 {games - reached}/{games} 局，前 {min(args.end, 90)} 帧近身 "
+              f"{stats['early_contact']}/{games} 局{first}")
+        for group, title in (("reached", "有近身"), ("missed", "未近身")):
+            print(f"  {title}时 {stats[group + '_win']} 胜 {stats[group + '_draw']} 平 "
+                  f"{stats[group + '_loss']} 负")
         print(f"{name} 近身 {stats['frames']} 帧，分 {stats['entries']} 段，"
               f"其中贴身 {stats['touch']} 帧，近身开火 {shots} 次，"
               f"同帧对方{role}掉血 {stats['likely_hits']} 次，估计命中率 {rate}")
