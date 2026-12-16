@@ -28,6 +28,7 @@ FOUR_X27AJ = "79784d42cf85ac2f2a310ec46b99d0f2"
 D4BGCM = "fa3efb7708c8d24341a876f81a3a2925"
 EIGHT_C9WH2 = "c7ca8630aba0228c2ae5c7672fda7a26"
 ZXE9PS = "9d3ce106be033e0fb099ee421107c372"
+WBX7LP = "417c72d75d8897d8d7931cfba4778bfb"
 
 
 def restore_record(arena, record, fired):
@@ -347,6 +348,32 @@ class HandoverTests(unittest.TestCase):
                 self.assertGreater(new["home"], new["tower"])
                 self.assertLess(new["heavy"], old["heavy"])
                 self.assertLess(new["max_seconds"], .2)
+
+    def test_assault_takes_edge_before_opposing_pair_meets(self):
+        for _, old, new in self.compare(EIGHT_C9WH2, 3, 2, 1, 1, (40, 43, 47), 165,
+                                        ("v334", "v335"), team=True):
+            self.assertEqual(old["first"], 105)
+            self.assertEqual(new["first"], 80)
+            self.assertEqual(old["tower"], 225)
+            self.assertEqual(new["tower"], 150)
+            self.assertEqual(new["home"], old["home"])
+
+    def test_opposing_assault_stays_on_bridge(self):
+        for _, old, new in self.compare(WBX7LP, 1, 2, 1, 1, (45, 48, 50), 161,
+                                        ("v334", "v335"), team=True):
+            self.assertEqual(old["assault"], 4)
+            self.assertEqual(new["assault"], 0)
+            self.assertEqual(new["home"], old["home"])
+            self.assertGreater(new["hp"], old["hp"])
+
+    def test_returning_assault_avoids_home_corner(self):
+        for _, old, new in self.compare(WBX7LP, 6, 3, 0, 1, (189, 194, 199), 324,
+                                        ("v334", "v335"), team=True):
+            self.assertEqual(old["tower"], 1)
+            self.assertIn(257, new["shots"])
+            self.assertEqual(new["tower"], 0)
+            self.assertEqual(new["home"], 1)
+            self.assertLess(new["end"], old["end"])
 
     def test_release_pinned_scout_during_reload(self):
         path = CACHE / f"{FOUR_X27AJ}-3.json"
