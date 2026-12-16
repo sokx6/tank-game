@@ -1,6 +1,6 @@
-"""Compare single-vehicle decisions using cached official replays.
+"""Compare single-vehicle or team decisions using cached official replays.
 
-The other five tanks follow recorded inputs approximately. Visibility comes
+Uncontrolled tanks follow recorded inputs approximately. Visibility comes
 from the engine. Shield HP, item use, smoke and queued burst shots cannot
 always be recovered. These short probes do not predict series outcomes.
 """
@@ -26,6 +26,7 @@ A2MG4N = "ebb32dfe7f63aee6f9eeb16f15b156a0"
 LT4XBP = "0f0d18e29c36479a83b99bbc8895b479"
 FOUR_X27AJ = "79784d42cf85ac2f2a310ec46b99d0f2"
 D4BGCM = "fa3efb7708c8d24341a876f81a3a2925"
+EIGHT_C9WH2 = "c7ca8630aba0228c2ae5c7672fda7a26"
 
 
 def restore_record(arena, record, fired):
@@ -39,6 +40,16 @@ def restore_record(arena, record, fired):
             if tank.role == "assault" and tick - fired.get(tank.id, -100) == combat.BURST_INTERVAL:
                 tank.skill_ready_at = tick - combat.BURST_INTERVAL + combat.BURST_COOLDOWN
     restore(arena, frame, fired)
+    # Replay effects carry team indices. Arena.frame expects the victim's
+    # vehicle ID, then filters the knockout by line of sight and grass.
+    arena.fx = []
+    for kind, team, x, y, *_ in frame["fx"]:
+        if kind != "kill":
+            continue
+        victims = [u for u in frame["tanks"] if u["side"] == team and not u["hp"]
+                   and abs(u["x"]-x) < .001 and abs(u["y"]-y) < .001]
+        if len(victims) == 1:
+            arena.fx.append(dict(type=kind, side=victims[0]["id"], x=x, y=y))
     if record.get("map"):
         mapping = record["map"]
         arena.terrain = replace(arena.terrain, walls=tuple(tuple(r) for r in mapping["walls"]))
@@ -91,7 +102,7 @@ def restore_record(arena, record, fired):
         arena.combat.artillery.append(combat.Artillery(owner, x, y, launch, impact, tuple(origin), smoke))
 
 
-def handover(records, index, side, role, start, end, version):
+def handover(records, index, side, role, start, end, version, *, team=False):
     frames = frames_of(records)
     arena = field(index)
     if arena.terrain.name != records[0]["map"]["name"] or not 0 < start < end < len(frames):
@@ -105,9 +116,12 @@ def handover(records, index, side, role, start, end, version):
             actions = player.decide(arena)
         start_hp, first_damage = tower.hp, None
         while arena.tick < end and unit.alive and not arena.result:
-            commands = recorded_driver(arena, frames, 0)
-            commands.update(recorded_driver(arena, frames, 1))
-            commands[unit.id] = actions[unit.id]
+            commands = recorded_driver(arena, frames, 1-side)
+            if team:
+                commands.update(actions)
+            else:
+                commands.update(recorded_driver(arena, frames, side))
+                commands[unit.id] = actions[unit.id]
             arena.step(commands)
             if unit.fired:
                 shots.append(arena.tick)
@@ -123,7 +137,7 @@ def handover(records, index, side, role, start, end, version):
 
 
 class HandoverTests(unittest.TestCase):
-    def compare(self, match, game, index, side, role, starts, end, versions=("v327", "v328")):
+    def compare(self, match, game, index, side, role, starts, end, versions=("v327", "v328"), *, team=False):
         path = CACHE / f"{match}-{game}.json"
         if not path.is_file():
             self.skipTest(f"Missing official replay {path.name}")
@@ -131,7 +145,7 @@ class HandoverTests(unittest.TestCase):
         for version in versions:
             build_native(version)
         for start in starts:
-            old, new = [handover(records, index, side, role, start, end, v) for v in versions]
+            old, new = [handover(records, index, side, role, start, end, v, team=team) for v in versions]
             with self.subTest(game=game, start=start):
                 for result in (old, new):
                     self.assertLess(result["initial_seconds"], 3.0)
@@ -179,11 +193,32 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual(new["assault"], 0)
 
     def test_keep_contact_after_first_elimination(self):
-        # Include the next incoming heavy hit after the home shield expires.
-        for _, old, new in self.compare(KTBGBF, 3, 2, 0, 0, (115, 118, 122), 252, ("v328", "v329")):
-            self.assertGreater(old["heavy"], 0)
+        # With the visible knockout restored V328 also removes the heavy,
+        # but it breaks contact for 41 ticks between the first two shots.
+        for _, old, new in self.compare(KTBGBF, 3, 2, 0, 0, (115, 118, 122), 218, ("v328", "v329")):
+            self.assertEqual(old["heavy"], 36)
             self.assertEqual(new["heavy"], 0)
-            self.assertGreater(new["home"], old["home"])
+            self.assertEqual(new["home"], old["home"])
+            self.assertEqual(new["shots"][1]-new["shots"][0], 15)
+
+    def test_unobserved_first_elimination(self):
+        # Retain the previous regression case as a sensitivity check for
+        # a missing knockout effect. Do not change the cached replay.
+        path = CACHE / f"{KTBGBF}-3.json"
+        if not path.is_file():
+            self.skipTest(f"Missing official replay {path.name}")
+        records = json.loads(path.read_bytes())
+        frame = records[115]["frame"]
+        self.assertTrue(any(e[0] == "kill" for e in frame["fx"]))
+        frame["fx"] = [e for e in frame["fx"] if e[0] != "kill"]
+        for version in ("v328", "v329"):
+            build_native(version)
+        for start in (115, 118, 122):
+            with self.subTest(start=start):
+                old, new = [handover(records, 2, 0, 0, start, 252, v) for v in ("v328", "v329")]
+                self.assertGreater(old["heavy"], 0)
+                self.assertEqual(new["heavy"], 0)
+                self.assertGreater(new["home"], old["home"])
 
     def test_approaching_runner_reverses(self):
         for _, old, new in self.compare(KTBGBF, 8, 7, 1, 1, (68, 72, 73), 103, ("v328", "v329")):
@@ -245,6 +280,29 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual(old["tower"], 76)
             self.assertEqual(new["tower"], 75)
             self.assertEqual(new["home"], old["home"])
+
+    def test_isolated_low_health_runner_keeps_last_burst(self):
+        for _, old, new in self.compare(EIGHT_C9WH2, 3, 2, 1, 1, (230, 234, 238), 310,
+                                        ("v332", "v333"), team=True):
+            self.assertEqual(old["tower"], 7)
+            self.assertEqual(new["shots"][:4], [247, 262, 291, 294])
+            self.assertEqual(new["tower"], 0)
+            self.assertEqual(new["home"], 1)
+            self.assertLess(new["end"], old["end"])
+
+    def test_ignore_outgoing_runner_while_partner_returns(self):
+        for _, old, new in self.compare(EIGHT_C9WH2, 7, 7, 1, 0, (223, 225, 227), 284, ("v332", "v333")):
+            self.assertLess(new["tower"], old["tower"])
+            self.assertGreater(new["hp"], old["hp"])
+            self.assertEqual(new["home"], old["home"])
+
+    def test_distant_scout_does_not_delay_last_burst(self):
+        for _, old, new in self.compare(EIGHT_C9WH2, 9, 0, 1, 1, (309, 318, 320), 344, ("v332", "v333")):
+            self.assertEqual(old["shots"][0], 323)
+            self.assertEqual(new["shots"][:2], [324, 327])
+            self.assertEqual(new["tower"], 0)
+            self.assertGreater(new["home"], 0)
+            self.assertEqual(new["end"], 343)
 
     def test_release_pinned_scout_during_reload(self):
         path = CACHE / f"{FOUR_X27AJ}-3.json"
