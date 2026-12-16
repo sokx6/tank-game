@@ -34,6 +34,7 @@ YMKWFU = "d9ba42fb7f41fd236fda8ccb4d668966"
 US6U5Y = "486c2133d61e6492c099dcec38d3b02f"
 F5XAHM = "3fd2d33a0ae4e540691dfaff58449061"
 FIVE_ZP3TU = "43254decaad157eed690741d5f05a0f3"
+SEVEN_9Z453 = "0860e901c09c2ce90f97c6a1252328dc"
 
 
 def restore_record(arena, record, fired):
@@ -228,6 +229,26 @@ class HandoverTests(unittest.TestCase):
                 self.assertEqual(new["tower"], 0)
                 self.assertGreaterEqual(new["home"], old["home"])
                 self.assertLessEqual(new["end"], old["end"])
+
+    def test_preserve_double_for_open_lane_instead_of_side_cover(self):
+        for _, old, new in self.compare(SEVEN_9Z453, 11, 3, 0, 1, (260, 261),
+                                        330, ("v340", "v341"), team=True):
+            self.assertEqual(old["shots"][:2], [262, 265])
+            self.assertEqual(new["shots"][:4], [262, 277, 306, 309])
+            self.assertLess(new["first"], old["first"])
+            self.assertEqual(new["home"], old["home"])
+
+    def test_keep_existing_route_after_double_is_spent(self):
+        for _, old, new in self.compare(SEVEN_9Z453, 5, 3, 0, 1, (269, 287),
+                                        361, ("v340", "v341"), team=True):
+            self.assertEqual(new["shots"], old["shots"])
+
+    def test_finish_scout_after_it_crosses_the_station(self):
+        for _, old, new in self.compare(FIVE_ZP3TU, 8, 0, 1, 0, (162, 164, 174),
+                                        226, ("v340", "v341"), team=True):
+            self.assertEqual(old["scout"], 6)
+            self.assertEqual(new["scout"], 0)
+            self.assertGreater(new["home"], old["home"])
 
     def test_scout_helps_pinned_assault(self):
         for _, old, new in self.compare(CEQ6CX, 10, 2, 1, 0, (82, 86, 88), 116):
