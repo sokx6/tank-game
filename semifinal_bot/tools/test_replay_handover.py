@@ -1,0 +1,165 @@
+"""Compare single-vehicle decisions using cached official replays.
+
+The other five tanks follow recorded inputs approximately. Visibility comes
+from the engine. Shield HP, item use, smoke and queued burst shots cannot
+always be recovered. These short probes do not predict series outcomes.
+"""
+
+import json
+import unittest
+from contextlib import closing
+from dataclasses import replace
+
+from local_native import NativePlayer, build_native
+from replay_race import CACHE, field, frames_of, recorded_driver
+from test_guard_strip_exit import restore
+from arena import rehearsal as rules
+from arena import rehearsal_combat as combat
+
+
+CEQ6CX = "5134b6d79e1c64c536c7a3f01a51a4d8"
+LT2GM5 = "d2286a7aef4d2c7f41bee7d79716638f"
+JPFJAY = "b3738be611411d5d0e54d1da922ac880"
+
+
+def restore_record(arena, record, fired):
+    """Spectator positions are filtered by the engine's own-team visibility."""
+    frame = record["frame"]
+    tick = frame["tick"]
+    for event in frame["fx"]:
+        if event[0] == "fire" and len(event) > 4:
+            tank = arena.tanks[event[4]]
+            tank.shots += 1
+            if tank.role == "assault" and tick - fired.get(tank.id, -100) == combat.BURST_INTERVAL:
+                tank.skill_ready_at = tick - combat.BURST_INTERVAL + combat.BURST_COOLDOWN
+    restore(arena, frame, fired)
+    if record.get("map"):
+        mapping = record["map"]
+        arena.terrain = replace(arena.terrain, walls=tuple(tuple(r) for r in mapping["walls"]))
+        arena.combat.map = arena.terrain
+        arena.cover_revision = mapping.get("cover_revision", 0)
+        for cover in mapping.get("cover", []):
+            arena.combat.cover[cover["id"]].hp = cover["hp"]
+    for row in frame["tanks"]:
+        unit = arena.tanks[row["id"]]
+        if unit.alive:
+            unit.knocked_out, unit.respawn = None, 0
+        elif unit.knocked_out is None:
+            unit.knocked_out = tick
+            unit.respawn = tick + row["respawn"] * rules.HZ
+        if not row["shield"]:
+            unit.shield_until = unit.shield_hp = 0
+        elif unit.shield_until <= tick:
+            unit.give_shield(tick, rules.SCOUT_SHIELD_DURATION, rules.SCOUT_SHIELD_HP)
+            unit.skill_ready_at = tick + rules.SKILLS["scout"]
+        if not row["boost"]:
+            unit.boost_until = 0
+        elif unit.boost_until <= tick:
+            unit.boost_until = tick + rules.SCOUT_BOOST_TICKS
+            unit.boost_ready_at = tick + rules.BOOST_COOLDOWN
+    for row in frame.get("resources", []):
+        resource = arena.resources[row["id"]]
+        resource.hp = row["hp"]
+        if not row["respawn"]:
+            resource.ready_at = None
+        elif resource.ready_at is None or resource.ready_at <= tick:
+            resource.ready_at = tick + row["respawn"] * rules.HZ
+
+    # Track by projectile ID. An assault can have two shots in flight at once.
+    active = {s.id: s for s in arena.shots}
+    arena.combat.shells = []
+    render = frame["render_attack"]
+    for (ident, owner), (x, y, _, dx, dy) in zip(render["shots"], frame["shots"], strict=True):
+        unit = arena.tanks[owner]
+        prev = active.get(ident)
+        born, origin = (prev.born, prev.origin) if prev else (tick, (unit.x, unit.y))
+        remaining = combat.DIRECT_RANGE - (tick - born + 1) * rules.R.SHELL_SPEED * rules.R.DT
+        arena.shots.append(combat.Shell(
+            ident, owner, x, y, dx, dy, combat.DIRECT_DAMAGE[unit.role], remaining=remaining,
+            tower_damage=combat.DIRECT_TOWER_DAMAGE[unit.role], born=born, origin=origin,
+            cover_damage=combat.ASSAULT_COVER_DAMAGE if unit.role == "assault" else 0))
+        arena.combat._shell_id = max(arena.combat._shell_id, ident + 1)
+    arena.combat.artillery = []
+    for owner, flight in zip(render["flights"], frame["artillery_effects"]["flights"], strict=True):
+        x, y, launch, impact, _, smoke, origin = flight
+        arena.combat.artillery.append(combat.Artillery(owner, x, y, launch, impact, tuple(origin), smoke))
+
+
+def handover(records, index, side, role, start, end, version):
+    frames = frames_of(records)
+    arena = field(index)
+    if arena.terrain.name != records[0]["map"]["name"] or not 0 < start < end < len(frames):
+        raise ValueError("Invalid replay map or tick range")
+    unit = arena.tanks[side * 3 + role]
+    tower = arena.towers[1 - side]
+    fired, shots = {}, []
+    with closing(NativePlayer(version, side)) as player:
+        for record in records[:start + 1]:
+            restore_record(arena, record, fired)
+            actions = player.decide(arena)
+        start_hp, first_damage = tower.hp, None
+        while arena.tick < end and unit.alive and not arena.result:
+            commands = recorded_driver(arena, frames, 0)
+            commands.update(recorded_driver(arena, frames, 1))
+            commands[unit.id] = actions[unit.id]
+            arena.step(commands)
+            if unit.fired:
+                shots.append(arena.tick)
+            if tower.hp < start_hp and first_damage is None:
+                first_damage = arena.tick
+            if unit.alive and arena.tick < end and not arena.result:
+                actions = player.decide(arena)
+        return dict(hp=unit.hp, scout=arena.tanks[(1-side)*3].hp,
+                    assault=arena.tanks[(1-side)*3+1].hp, tower=tower.hp,
+                    first=first_damage, shots=shots, end=arena.tick,
+                    initial_seconds=player.times[0], max_seconds=max(player.times[1:]))
+
+
+class HandoverTests(unittest.TestCase):
+    def compare(self, match, game, index, side, role, starts, end):
+        path = CACHE / f"{match}-{game}.json"
+        if not path.is_file():
+            self.skipTest(f"Missing official replay {path.name}")
+        records = json.loads(path.read_bytes())
+        versions = ("v327", "v328")
+        for version in versions:
+            build_native(version)
+        for start in starts:
+            with self.subTest(game=game, start=start):
+                old, new = [handover(records, index, side, role, start, end, v) for v in versions]
+                for result in (old, new):
+                    self.assertLess(result["initial_seconds"], 3.0)
+                    self.assertLess(result["max_seconds"], .2)
+                self.assertGreaterEqual(new["hp"], old["hp"])
+                self.assertLessEqual(new["tower"], old["tower"])
+                yield start, old, new
+
+    def test_scout_helps_pinned_assault(self):
+        for _, old, new in self.compare(CEQ6CX, 10, 2, 1, 0, (82, 86, 88), 116):
+            self.assertLess(new["scout"], old["scout"])
+
+    def test_burst_finishes_passing_assault(self):
+        for _, old, new in self.compare(CEQ6CX, 11, 2, 0, 1, (92, 95, 97), 104):
+            self.assertGreater(old["assault"], 0)
+            self.assertEqual(new["assault"], 0)
+            self.assertEqual(new["shots"], [98, 101])
+
+    def test_reload_move_shortens_final_flight(self):
+        for _, old, new in self.compare(LT2GM5, 7, 3, 0, 1, (316, 338, 340), 360):
+            self.assertEqual(new["first"], old["first"])
+            self.assertGreater(old["tower"], 0)
+            self.assertEqual(new["tower"], 0)
+            self.assertLess(new["end"], old["end"])
+
+    def test_heavy_passes_incoming_runner(self):
+        for start, old, new in self.compare(JPFJAY, 4, 2, 0, 2, (65, 68, 70, 72, 74), 125):
+            self.assertIsNone(old["first"])
+            if start == 65:
+                self.assertLess(new["assault"], old["assault"])
+            else:
+                self.assertIsNotNone(new["first"])
+                self.assertLessEqual(new["first"], 95)
+
+
+if __name__ == "__main__":
+    unittest.main()
