@@ -30,6 +30,7 @@ EIGHT_C9WH2 = "c7ca8630aba0228c2ae5c7672fda7a26"
 ZXE9PS = "9d3ce106be033e0fb099ee421107c372"
 WBX7LP = "417c72d75d8897d8d7931cfba4778bfb"
 LAFEA3 = "45e2abe0a3c84d72c8b0897dae512ba6"
+YMKWFU = "d9ba42fb7f41fd236fda8ccb4d668966"
 
 
 def restore_record(arena, record, fired):
@@ -402,6 +403,32 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual(new["home"], 49)
             self.assertEqual(new["tower"], 0)
             self.assertEqual(new["end"], 334)
+
+    def test_scout_keeps_the_tower_lane_beside_a_station(self):
+        for _, old, new in self.compare(LAFEA3, 2, 2, 0, 0, (248, 256, 261, 264), 381,
+                                        ("v336", "v337"), team=True):
+            self.assertEqual(old["tower"], 33)
+            self.assertGreater(new["hp"], old["hp"])
+            self.assertEqual(new["tower"], 0)
+            self.assertEqual(new["home"], 75)
+            self.assertLess(new["end"], old["end"])
+
+    def test_shield_window_near_station(self):
+        for _, old, new in self.compare(YMKWFU, 8, 2, 0, 0, (252, 267, 272), 341,
+                                        ("v336", "v337"), team=True):
+            self.assertEqual(old["tower"], 43)
+            self.assertEqual(new["tower"], 23)
+            self.assertGreater(new["hp"], old["hp"])
+            self.assertGreater(new["home"], old["home"])
+
+    def test_distant_scout_does_not_cost_last_double(self):
+        for _, old, new in self.compare(YMKWFU, 11, 0, 1, 1, (244, 248), 384,
+                                        ("v336", "v337"), team=True):
+            self.assertEqual(old["shots"][:2], [250, 253])
+            self.assertEqual((old["home"], old["tower"]), (0, 0))
+            self.assertEqual(new["shots"][-3:], [351, 354, 369])
+            self.assertEqual((new["home"], new["tower"]), (1, 0))
+            self.assertEqual(new["end"], 375)
 
     def test_release_pinned_scout_during_reload(self):
         path = CACHE / f"{FOUR_X27AJ}-3.json"
