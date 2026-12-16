@@ -54,9 +54,13 @@ def replay(match_id, game, index):
 
 
 def platform(frames, version, tick, shift, vehicle=0, until=None):
-    # Red side. Recreate vehicle and tower state, without
-    # pre-existing projectiles or a guessed skill cooldown.
-    arena = field(2)
+    return tower_segment(frames, version, tick, shift, vehicle, until, index=2, side=0)
+
+
+def tower_segment(frames, version, tick, shift, vehicle, until, *, index, side):
+    # Recreate both teams and towers, without pre-existing projectiles
+    # or guessed skill cooldowns. Replay only the other team's controls.
+    arena = field(index)
     arena.tick = tick
     start = frames[tick]
     for tank in arena.tanks:
@@ -74,12 +78,12 @@ def platform(frames, version, tick, shift, vehicle=0, until=None):
         tower.hp = obs["hp"]
         tower.shield_until = tick + obs["shield_ticks"]
         tower.shields_used = 3 - obs["locks"]
-    with closing(NativePlayer(version, 0)) as player:
+    with closing(NativePlayer(version, side)) as player:
         while not arena.result and arena.tick < (until or len(frames)-1):
             actions = player.decide(arena)
-            actions.update(recorded_driver(arena, frames, 1))
+            actions.update(recorded_driver(arena, frames, 1-side))
             arena.step(actions)
-    return arena.towers[1].hp
+    return arena.towers[1-side].hp
 
 
 def opening(frames, version, index, side, tick):
@@ -97,8 +101,20 @@ def opening(frames, version, index, side, tick):
 class ReplayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for version in ("v311", "v312", "v313", "v314", "v315", "v316"):
+        for version in ("v311", "v312", "v313", "v314", "v315", "v316", "v319", "v320"):
             build_native(version)
+
+    def test_last_shield_leaves_time_for_the_second_heavy_hit(self):
+        frames = replay("c28c26c482bcf48b6043d7e40430338c", 5, 5)
+        for tick in (273, 275, 280):
+            for shift in (-.05, 0., .05):
+                with self.subTest(tick=tick, shift=shift):
+                    def remaining(version, until):
+                        return tower_segment(frames, version, tick, shift, 5, until, index=5, side=1)
+
+                    self.assertEqual(remaining("v319", 334), 13)
+                    self.assertEqual(remaining("v320", 303), 33)
+                    self.assertEqual(remaining("v320", 334), 0)
 
     def test_pin_at_a_narrow_passage(self):
         for mirror in (False, True):
