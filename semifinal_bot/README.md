@@ -28,8 +28,28 @@
 - `tools/compare_replay_outputs.py` 将同一份缓存回放逐帧输入两个已编译版本，用于检查代码重构是否改变动作。
 - `tools/site_ops.py` 操作提交、版本对练和普通 PvP 约战。
 - `tools/analyze_replays.py` 汇总每局和所有完赛小局的胜负、塔耐久、开火、命中事件及敌车附近的静止时间。
+- `tools/review_evaluation.py` 读取已公布的正式测评结果，按系列下载回放。逐组改动和局部验证见[日常前五挑战](日常前五挑战.md)。
 - `tools/tower_timeline.py` 从官网逐局播放器读取首次伤塔、解盾至下次掉血的间隔和挡弹次数。
 - `tools/local_match.py` 使用已下载的官方示例引擎执行本地调试。
+
+## 正式测评回放
+
+在仓库根目录运行。第一条只查最新成绩。第二条下载指定轮次中输掉的系列，保留系列中所有小局。第三条按对手当轮名次筛选，不能与 `--losses` 同用。
+
+```powershell
+python -X utf8 semifinal_bot/tools/review_evaluation.py
+python -X utf8 semifinal_bot/tools/review_evaluation.py --round 3 --losses
+python -X utf8 semifinal_bot/tools/review_evaluation.py --round 3 --ranks 1 6
+```
+
+逐帧缓存位于 `.local/semifinal/review/`，统计结果保存在 `.local/semifinal/evaluation-reviews/`。塔差为本队减对手。朝塔开火按方向估计。接触时长为前 190 帧内本方突击和对方侦察均存活、间距不超过 1.35 格的帧数。
+
+局部测试使用已下载的官方示例引擎。第二个脚本的完整回放用例依赖本队日常系列缓存，缺少回放时会标记跳过。
+
+```powershell
+python -X utf8 semifinal_bot/tools/test_crossing.py -v
+python -X utf8 semifinal_bot/tools/test_daily_replays.py -v
+```
 
 ## 构建
 
