@@ -39,6 +39,7 @@ R3U8HT = "54457ad21f10b8b5d20bbf6dd73e2fc7"
 EIGHT_W7K9S = "ae1a532f36f75e01ba7b701e8304fc84"
 RB96CV = "a089ecdbee0729f062d1b3df75b815fb"
 YKGZW5 = "9afb80b29c38ee1a8961deea3b6108e2"
+NINE_B67TR = "83ad1f83fd965eb0f3f20e05891da121"
 
 
 def restore_record(arena, record, fired):
@@ -516,6 +517,29 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual(new["tower"], 23)
             self.assertGreater(new["hp"], old["hp"])
             self.assertGreater(new["home"], old["home"])
+
+    def test_contested_rim_shot_preserves_the_next_heavy_cycle(self):
+        for _, old, new in self.compare(NINE_B67TR, 5, 9, 0, 0, (290, 296, 298),
+                                        371, ("v345", "v346"), team=True):
+            self.assertEqual(old["shots"], new["shots"])
+            self.assertEqual(old["first"], new["first"])
+            self.assertEqual((old["home"], old["tower"]), (0, 13))
+            self.assertEqual((new["home"], new["tower"]), (11, 0))
+            self.assertEqual(new["end"], 366)
+
+    def test_keep_double_past_distant_healthy_heavy_during_shield(self):
+        for _, old, new in self.compare(YKGZW5, 4, 7, 0, 1, (213, 215, 220, 225),
+                                        380, ("v345", "v346"), team=True):
+            self.assertEqual(old["shots"][:2], [226, 229])
+            self.assertEqual(new["shots"][:2], [226, 243])
+            self.assertEqual(new["tower"], 0)
+            self.assertGreaterEqual(new["home"], old["home"])
+            self.assertLessEqual(new["end"], old["end"])
+        for _, old, new in self.compare(LAFEA3, 3, 7, 1, 1, (230, 235), 330,
+                                        ("v345", "v346"), team=True):
+            self.assertEqual(new["shots"][:3], [236, 311, 314])
+            self.assertEqual(new["home"], old["home"])
+            self.assertLess(new["end"], old["end"])
 
     def test_scout_moves_before_lock_to_avoid_the_pursuer_on_landing(self):
         # Follow the respawned assault so a scout death cannot truncate the comparison.
