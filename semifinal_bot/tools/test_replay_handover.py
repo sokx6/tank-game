@@ -33,6 +33,7 @@ LAFEA3 = "45e2abe0a3c84d72c8b0897dae512ba6"
 YMKWFU = "d9ba42fb7f41fd236fda8ccb4d668966"
 US6U5Y = "486c2133d61e6492c099dcec38d3b02f"
 F5XAHM = "3fd2d33a0ae4e540691dfaff58449061"
+FIVE_ZP3TU = "43254decaad157eed690741d5f05a0f3"
 
 
 def restore_record(arena, record, fired):
@@ -196,6 +197,37 @@ class HandoverTests(unittest.TestCase):
                 self.assertEqual(new["home"], old["home"])
                 self.assertEqual(new["tower"], old["tower"])
                 self.assertEqual(new["shots"], old["shots"])
+
+    def test_skip_historical_reversal_before_the_narrow_crossing(self):
+        for match, game, starts in ((F5XAHM, 8, (29, 32, 35)), (US6U5Y, 2, (31,)),
+                                    (KTBGBF, 6, (31,)), (LAFEA3, 9, (31,))):
+            for _, old, new in self.compare(match, game, 4, 1, 1, starts, 154,
+                                            ("v339", "v340"), team=True):
+                self.assertGreater(new["hp"], old["hp"])
+                self.assertLessEqual(new["first"], old["first"])
+
+    def test_respawn_blocks_the_final_direct_volley(self):
+        # The assault deliberately takes damage here. Compare tower
+        # survival and enemy HP at the last recorded tick, not its own HP.
+        for game, starts in ((1, (279, 282, 286)), (11, (284,))):
+            for _, old, new in self.compare(FIVE_ZP3TU, game, 1, 0, 0, starts, 321,
+                                            ("v339", "v340"), team=True):
+                self.assertEqual(old["home"], 0)
+                self.assertEqual(new["home"], 27)
+                self.assertEqual(new["tower"], 13)
+                self.assertLess(new["assault"], old["assault"])
+                self.assertEqual(new["shots"], old["shots"])
+
+    def test_last_volley_does_not_delay_existing_wins(self):
+        for match, game, index, start, finish in ((FIVE_ZP3TU, 9, 4, 299, 333),
+                                                 (US6U5Y, 4, 5, 341, 363),
+                                                 (US6U5Y, 10, 6, 321, 362)):
+            side = 0 if match == FIVE_ZP3TU else 1
+            for _, old, new in self.compare(match, game, index, side, 1, (start,), finish,
+                                            ("v339", "v340"), team=True):
+                self.assertEqual(new["tower"], 0)
+                self.assertGreaterEqual(new["home"], old["home"])
+                self.assertLessEqual(new["end"], old["end"])
 
     def test_scout_helps_pinned_assault(self):
         for _, old, new in self.compare(CEQ6CX, 10, 2, 1, 0, (82, 86, 88), 116):
