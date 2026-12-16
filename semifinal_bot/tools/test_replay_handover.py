@@ -25,6 +25,7 @@ JWEWSR = "cba00a8f56e1a6ae01d4323fcf693fd6"
 A2MG4N = "ebb32dfe7f63aee6f9eeb16f15b156a0"
 LT4XBP = "0f0d18e29c36479a83b99bbc8895b479"
 FOUR_X27AJ = "79784d42cf85ac2f2a310ec46b99d0f2"
+D4BGCM = "fa3efb7708c8d24341a876f81a3a2925"
 
 
 def restore_record(arena, record, fired):
@@ -231,6 +232,19 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual(new["shots"][:2], [356, 359])
             self.assertGreater(new["home"], 0)
             self.assertEqual(new["tower"], 0)
+
+    def test_track_assault_through_grass(self):
+        for _, old, new in self.compare(D4BGCM, 3, 8, 1, 0, (69, 75, 78), 180, ("v331", "v332")):
+            self.assertEqual(new["shots"][0], 80)
+            self.assertGreater(old["assault"], 0)
+            self.assertEqual(new["assault"], 0)
+            self.assertGreater(new["home"], old["home"])
+
+    def test_one_scout_shot_completes_heavy_cycle(self):
+        for _, old, new in self.compare(D4BGCM, 4, 0, 0, 0, (250, 254, 257), 297, ("v331", "v332")):
+            self.assertEqual(old["tower"], 76)
+            self.assertEqual(new["tower"], 75)
+            self.assertEqual(new["home"], old["home"])
 
     def test_release_pinned_scout_during_reload(self):
         path = CACHE / f"{FOUR_X27AJ}-3.json"
