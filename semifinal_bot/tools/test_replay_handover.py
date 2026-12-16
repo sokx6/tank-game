@@ -32,6 +32,7 @@ WBX7LP = "417c72d75d8897d8d7931cfba4778bfb"
 LAFEA3 = "45e2abe0a3c84d72c8b0897dae512ba6"
 YMKWFU = "d9ba42fb7f41fd236fda8ccb4d668966"
 US6U5Y = "486c2133d61e6492c099dcec38d3b02f"
+F5XAHM = "3fd2d33a0ae4e540691dfaff58449061"
 
 
 def restore_record(arena, record, fired):
@@ -177,6 +178,24 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual(new["tower"], 0)
             self.assertGreater(new["home"], 0)
             self.assertLess(new["end"], 259)
+
+    def test_hidden_guard_blocks_an_apparently_clear_tower_lane(self):
+        for start, old, new in self.compare(F5XAHM, 5, 5, 0, 1, (108, 112, 118, 127),
+                                            220, ("v338", "v339"), team=True):
+            self.assertEqual(old["hp"], 0)
+            self.assertEqual(old["end"], 217)
+            self.assertGreater(new["hp"], 0)
+            self.assertEqual(new["tower"], 150)
+            if start <= 112:
+                self.assertEqual(new["shots"][:3], [116, 131, 146])
+
+    def test_hidden_guard_pass_keeps_the_other_grass_lanes(self):
+        for match, game, index, start in ((F5XAHM, 2, 0, 65), (US6U5Y, 4, 5, 134)):
+            for _, old, new in self.compare(match, game, index, 1, 0, (start,), 235,
+                                            ("v338", "v339"), team=True):
+                self.assertEqual(new["home"], old["home"])
+                self.assertEqual(new["tower"], old["tower"])
+                self.assertEqual(new["shots"], old["shots"])
 
     def test_scout_helps_pinned_assault(self):
         for _, old, new in self.compare(CEQ6CX, 10, 2, 1, 0, (82, 86, 88), 116):
