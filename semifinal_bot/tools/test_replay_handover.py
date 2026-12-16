@@ -43,6 +43,7 @@ NINE_B67TR = "83ad1f83fd965eb0f3f20e05891da121"
 NINE_N47T5 = "3215967ead1c67182f385ba2de73df9a"
 CZ37SX = "3a18e8dd6c597718ac192b5c9cf82f47"
 EIGHT_F8DRP = "580a2a6018ca438c9fc06b9bc6de0bba"
+TBTKBD = "f41bf6eeab9dcd7f5444fd0a01651a3a"
 
 
 def restore_record(arena, record, fired):
@@ -592,6 +593,51 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual((new["home"], new["tower"]), (75, 0))
             if start < 250:
                 self.assertIn(250, new["shots"])
+
+    def test_heavy_passes_scout_and_heavy_on_the_crossing(self):
+        # The tracked heavy may die before the shared 148-frame deadline.
+        for _, old, new in self.compare(TBTKBD, 5, 2, 1, 2, (50, 57), 148,
+                                        ("v349", "v350"), team=True):
+            self.assertEqual((old["hp"], old["end"]), (0, 114))
+            self.assertGreater(new["hp"], 50)
+            self.assertEqual((new["end"], new["tower"]), (148, 225))
+            self.assertEqual(new["assault"], 0)
+
+    def test_opening_pass_team_effect_and_counterexamples(self):
+        path = CACHE / f"{TBTKBD}-5.json"
+        if not path.is_file():
+            self.skipTest(f"Missing official replay {path.name}")
+        records = json.loads(path.read_bytes())
+        for version in ("v349", "v350"):
+            build_native(version)
+        # Track the scout so the old heavy's knockout cannot truncate the
+        # comparison. Opponents still follow recorded actions approximately.
+        for start in (50, 57, 60):
+            old, new = [handover(records, 2, 1, 0, start, 294, v, team=True)
+                        for v in ("v349", "v350")]
+            with self.subTest(game=5, start=start):
+                self.assertGreater(new["home"], old["home"])
+                self.assertLess(new["tower"], old["tower"])
+        # This earlier starting point is a counterexample. The old team
+        # finishes sooner, while the new team has one HP of tower left.
+        old, new = [handover(records, 2, 1, 0, 45, 294, v, team=True)
+                    for v in ("v349", "v350")]
+        self.assertEqual((old["tower"], old["end"]), (0, 281))
+        self.assertEqual((new["tower"], new["end"]), (1, 294))
+        self.assertEqual(new["home"], old["home"])
+
+        # A single-marker encounter on another map must retain its original
+        # team result. This case regressed under the broader initial rule.
+        path = CACHE / f"{TBTKBD}-1.json"
+        if not path.is_file():
+            self.skipTest(f"Missing official replay {path.name}")
+        records = json.loads(path.read_bytes())
+        for start in (45, 60):
+            old, new = [handover(records, 1, 1, 0, start, 320, v, team=True)
+                        for v in ("v349", "v350")]
+            with self.subTest(game=1, start=start):
+                for key in ("home", "tower", "end", "shots"):
+                    self.assertEqual(new[key], old[key])
 
     def test_assault_passes_the_last_screen_outside_the_gate(self):
         for _, old, new in self.compare(CZ37SX, 7, 8, 0, 1, (330, 340, 345), 375,
