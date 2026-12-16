@@ -27,6 +27,7 @@ LT4XBP = "0f0d18e29c36479a83b99bbc8895b479"
 FOUR_X27AJ = "79784d42cf85ac2f2a310ec46b99d0f2"
 D4BGCM = "fa3efb7708c8d24341a876f81a3a2925"
 EIGHT_C9WH2 = "c7ca8630aba0228c2ae5c7672fda7a26"
+ZXE9PS = "9d3ce106be033e0fb099ee421107c372"
 
 
 def restore_record(arena, record, fired):
@@ -303,6 +304,49 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual(new["tower"], 0)
             self.assertGreater(new["home"], 0)
             self.assertEqual(new["end"], 343)
+
+    def test_station_activates_under_contact(self):
+        for _, old, new in self.compare(EIGHT_C9WH2, 8, 5, 0, 0, (115, 120, 122), 151,
+                                        ("v333", "v334")):
+            self.assertEqual(old["heavy"], 20)
+            self.assertEqual(new["heavy"], 0)
+            self.assertEqual(old["shots"], new["shots"])
+            self.assertEqual(new["shots"], [126, 141])
+            self.assertEqual(old["home"], new["home"])
+
+    def test_station_blocks_runner_contact(self):
+        for _, old, new in self.compare(D4BGCM, 6, 2, 0, 0, (111, 117, 120), 170,
+                                        ("v333", "v334")):
+            self.assertEqual(old["assault"], 4)
+            self.assertEqual(new["assault"], 0)
+            self.assertGreater(new["home"], old["home"])
+
+    def test_outer_lane_covers_heavy_reload(self):
+        for _, old, new in self.compare(ZXE9PS, 9, 2, 1, 0, (222, 228, 232), 303,
+                                        ("v333", "v334")):
+            self.assertEqual(old["tower"], 86)
+            self.assertEqual(new["tower"], 75)
+            self.assertGreater(new["hp"], old["hp"])
+            self.assertEqual(new["home"], old["home"])
+
+    def test_intercept_column_protects_home(self):
+        # Intercepting the column can cost personal HP and an early
+        # tower shot. Compare the whole team at the original finish.
+        path = CACHE / f"{ZXE9PS}-4.json"
+        if not path.is_file():
+            self.skipTest(f"Missing official replay {path.name}")
+        records = json.loads(path.read_bytes())
+        for version in ("v333", "v334"):
+            build_native(version)
+        for start in (31, 38, 43):
+            with self.subTest(start=start):
+                old, new = [handover(records, 5, 0, 0, start, 232, v, team=True)
+                            for v in ("v333", "v334")]
+                self.assertEqual(new["tower"], old["tower"])
+                self.assertGreater(new["home"], old["home"])
+                self.assertGreater(new["home"], new["tower"])
+                self.assertLess(new["heavy"], old["heavy"])
+                self.assertLess(new["max_seconds"], .2)
 
     def test_release_pinned_scout_during_reload(self):
         path = CACHE / f"{FOUR_X27AJ}-3.json"
