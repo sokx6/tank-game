@@ -29,6 +29,7 @@ D4BGCM = "fa3efb7708c8d24341a876f81a3a2925"
 EIGHT_C9WH2 = "c7ca8630aba0228c2ae5c7672fda7a26"
 ZXE9PS = "9d3ce106be033e0fb099ee421107c372"
 WBX7LP = "417c72d75d8897d8d7931cfba4778bfb"
+LAFEA3 = "45e2abe0a3c84d72c8b0897dae512ba6"
 
 
 def restore_record(arena, record, fired):
@@ -374,6 +375,33 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual(new["tower"], 0)
             self.assertEqual(new["home"], 1)
             self.assertLess(new["end"], old["end"])
+
+    def test_scout_locks_while_heavy_skips_redundant_shot(self):
+        for _, old, new in self.compare(WBX7LP, 7, 9, 1, 2, (169, 170, 172), 317,
+                                        ("v335", "v336"), team=True):
+            self.assertEqual(old["first"], 178)
+            self.assertEqual(new["first"], old["first"])
+            self.assertEqual(new["shots"], [203, 238, 273, 308])
+            self.assertEqual(old["tower"], 13)
+            self.assertEqual(new["tower"], 0)
+            self.assertEqual(new["home"], 17)
+            self.assertEqual(new["end"], 313)
+
+    def test_no_early_heavy_shot_when_third_lock_is_covered(self):
+        for _, old, new in self.compare(WBX7LP, 9, 1, 1, 2, (277, 282), 330,
+                                        ("v335", "v336"), team=True):
+            self.assertEqual(old["first"], new["first"])
+            self.assertEqual(new["shots"], [305])
+            self.assertEqual(old["home"], new["home"])
+            self.assertEqual(new["tower"], 0)
+
+    def test_late_return_keeps_bend_past_the_heavy(self):
+        for _, old, new in self.compare(LAFEA3, 6, 3, 0, 1, (248, 251, 257, 262), 345,
+                                        ("v335", "v336"), team=True):
+            self.assertEqual(old["tower"], 23)
+            self.assertEqual(new["home"], 49)
+            self.assertEqual(new["tower"], 0)
+            self.assertEqual(new["end"], 334)
 
     def test_release_pinned_scout_during_reload(self):
         path = CACHE / f"{FOUR_X27AJ}-3.json"
