@@ -1,4 +1,4 @@
-"""Reproduce the V312–V314 changes with the example engine, offline only.
+"""Reproduce daily strategy changes with the example engine, offline only.
 
 The passage examples use fixed initial positions. Tests involving complete
 recorded controls require the corresponding cached official games.
@@ -53,8 +53,8 @@ def replay(match_id, game, index):
     return frames_of(records)
 
 
-def finish(frames, version, tick, shift):
-    # VDU9M8, game 3, red side. Recreate vehicle and tower state, without
+def platform(frames, version, tick, shift, vehicle=0, until=None):
+    # Red side. Recreate vehicle and tower state, without
     # pre-existing projectiles or a guessed skill cooldown.
     arena = field(2)
     arena.tick = tick
@@ -68,35 +68,36 @@ def finish(frames, version, tick, shift):
         period = 35 if tank.role == "heavy" else 15
         tank.reload = max([0] + [t+period-tick for t in range(tick-period, tick+1)
                                 for fx in frames[t]["fx"] if fx[0] == "fire" and fx[4] == tank.id])
-    arena.tanks[0].y += shift
+    arena.tanks[vehicle].y += shift
     for tower in arena.towers:
         obs = start["towers"][tower.side]
         tower.hp = obs["hp"]
         tower.shield_until = tick + obs["shield_ticks"]
         tower.shields_used = 3 - obs["locks"]
     with closing(NativePlayer(version, 0)) as player:
-        while not arena.result and arena.tick < len(frames)-1:
+        while not arena.result and arena.tick < (until or len(frames)-1):
             actions = player.decide(arena)
             actions.update(recorded_driver(arena, frames, 1))
             arena.step(actions)
     return arena.towers[1].hp
 
 
-def crossing(frames, version):
-    # WB7UCN, game 1, blue side. Check both towers to detect a tradeoff.
-    arena = field(6)
-    with closing(NativePlayer(version, 1)) as player:
-        while arena.tick < 160:
+def opening(frames, version, index, side, tick):
+    # Check both towers to detect a tradeoff. The recorded driver cannot
+    # react to changed trajectories after our first different action.
+    arena = field(index)
+    with closing(NativePlayer(version, side)) as player:
+        while arena.tick < tick and not arena.result:
             actions = player.decide(arena)
-            actions.update(recorded_driver(arena, frames, 0))
+            actions.update(recorded_driver(arena, frames, 1-side))
             arena.step(actions)
-    return arena.towers[1].hp, arena.towers[0].hp, arena.tanks[1].hp
+    return arena.towers[side].hp, arena.towers[1-side].hp, arena.tanks[3*(1-side)+1].hp
 
 
 class ReplayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for version in ("v311", "v312", "v313", "v314"):
+        for version in ("v311", "v312", "v313", "v314", "v315", "v316"):
             build_native(version)
 
     def test_pin_at_a_narrow_passage(self):
@@ -112,20 +113,43 @@ class ReplayTests(unittest.TestCase):
 
     def test_two_scout_hits_on_last_shield(self):
         frames = replay("f6d31722a1a59e30472a45ec7a5a30bc", 3, 2)
-        self.assertEqual(finish(frames, "v311", 273, 0.), 11)
+        self.assertEqual(platform(frames, "v311", 273, 0.), 11)
         for tick in (259, 270, 273, 280):
             for shift in (-.06, 0., .06):
                 with self.subTest(tick=tick, shift=shift):
-                    self.assertEqual(finish(frames, "v312", tick, shift), 0)
+                    self.assertEqual(platform(frames, "v312", tick, shift), 0)
 
     def test_cut_across_instead_of_trailing_behind_the_wall(self):
         frames = replay("61496464aa08a5b53f8baab45f6b9405", 1, 6)
-        before, target, runner = crossing(frames, "v313")
-        after, next_target, next_runner = crossing(frames, "v314")
+        before, target, runner = opening(frames, "v313", 6, 1, 160)
+        after, next_target, next_runner = opening(frames, "v314", 6, 1, 160)
         self.assertGreaterEqual(after-before, 60)
         self.assertLessEqual(next_target, target)
         self.assertGreater(runner, 0)
         self.assertEqual(next_runner, 0)
+
+    def test_share_the_grass_strip(self):
+        match_id = "4d6514c8a698c685bef330f71714786c"
+        frames = replay(match_id, 11, 8)
+        before, target, runner = opening(frames, "v314", 8, 0, 165)
+        after, next_target, next_runner = opening(frames, "v315", 8, 0, 165)
+        self.assertGreaterEqual(after, before)
+        self.assertGreaterEqual(target-next_target, 60)
+        self.assertGreater(runner, 0)
+        self.assertEqual(next_runner, 0)
+        # Same field, other side. The assault is already ahead of the
+        # entrance and must not turn back to pick up the scout.
+        frames = replay(match_id, 2, 8)
+        self.assertEqual(opening(frames, "v314", 8, 1, 200), opening(frames, "v315", 8, 1, 200))
+
+    def test_save_the_shot_for_shield_expiry(self):
+        frames = replay("85385c4e6b2e989dd9e3f70c601cb31a", 2, 2)
+        self.assertEqual(platform(frames, "v315", 164, 0., 1, 169), 225)
+        for tick in (155, 160, 164):
+            for shift in (-.05, 0., .05):
+                with self.subTest(tick=tick, shift=shift):
+                    self.assertEqual(platform(frames, "v316", tick, shift, 1, 169), 209)
+                    self.assertEqual(platform(frames, "v316", tick, shift, 1, 199), 150)
 
 
 if __name__ == "__main__":
