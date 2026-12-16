@@ -31,6 +31,7 @@ ZXE9PS = "9d3ce106be033e0fb099ee421107c372"
 WBX7LP = "417c72d75d8897d8d7931cfba4778bfb"
 LAFEA3 = "45e2abe0a3c84d72c8b0897dae512ba6"
 YMKWFU = "d9ba42fb7f41fd236fda8ccb4d668966"
+US6U5Y = "486c2133d61e6492c099dcec38d3b02f"
 
 
 def restore_record(arena, record, fired):
@@ -157,6 +158,25 @@ class HandoverTests(unittest.TestCase):
                 self.assertGreaterEqual(new["hp"], old["hp"])
                 self.assertLessEqual(new["tower"], old["tower"])
             yield start, old, new
+
+    def test_assault_takes_free_edge_before_blind_entrance(self):
+        for _, old, new in self.compare(US6U5Y, 5, 0, 0, 1, (46, 49, 51, 53), 168,
+                                        ("v337", "v338"), team=True):
+            self.assertGreater(new["hp"], old["hp"])
+            self.assertEqual(new["shots"][-6:-4], [82, 85])
+            self.assertLessEqual(new["tower"], 155)
+            self.assertEqual(new["home"], old["home"])
+
+    def test_inner_edge_of_divider_stays_open(self):
+        # Track the scout through the finish. Tracking the assault ends
+        # V337's replay early because it is knocked out at tick 117.
+        for _, old, new in self.compare(US6U5Y, 9, 8, 0, 0, (51, 55, 63), 259,
+                                        ("v337", "v338"), team=True):
+            self.assertEqual(old["tower"], 88)
+            self.assertEqual(old["home"], 0)
+            self.assertEqual(new["tower"], 0)
+            self.assertGreater(new["home"], 0)
+            self.assertLess(new["end"], 259)
 
     def test_scout_helps_pinned_assault(self):
         for _, old, new in self.compare(CEQ6CX, 10, 2, 1, 0, (82, 86, 88), 116):
