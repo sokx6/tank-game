@@ -20,6 +20,7 @@ from arena import rehearsal_combat as combat
 CEQ6CX = "5134b6d79e1c64c536c7a3f01a51a4d8"
 LT2GM5 = "d2286a7aef4d2c7f41bee7d79716638f"
 JPFJAY = "b3738be611411d5d0e54d1da922ac880"
+KTBGBF = "d035472c25621de3c29ede981645355f"
 
 
 def restore_record(arena, record, fired):
@@ -110,29 +111,29 @@ def handover(records, index, side, role, start, end, version):
             if unit.alive and arena.tick < end and not arena.result:
                 actions = player.decide(arena)
         return dict(hp=unit.hp, scout=arena.tanks[(1-side)*3].hp,
-                    assault=arena.tanks[(1-side)*3+1].hp, tower=tower.hp,
+                    assault=arena.tanks[(1-side)*3+1].hp, heavy=arena.tanks[(1-side)*3+2].hp,
+                    tower=tower.hp, home=arena.towers[side].hp,
                     first=first_damage, shots=shots, end=arena.tick,
                     initial_seconds=player.times[0], max_seconds=max(player.times[1:]))
 
 
 class HandoverTests(unittest.TestCase):
-    def compare(self, match, game, index, side, role, starts, end):
+    def compare(self, match, game, index, side, role, starts, end, versions=("v327", "v328")):
         path = CACHE / f"{match}-{game}.json"
         if not path.is_file():
             self.skipTest(f"Missing official replay {path.name}")
         records = json.loads(path.read_bytes())
-        versions = ("v327", "v328")
         for version in versions:
             build_native(version)
         for start in starts:
+            old, new = [handover(records, index, side, role, start, end, v) for v in versions]
             with self.subTest(game=game, start=start):
-                old, new = [handover(records, index, side, role, start, end, v) for v in versions]
                 for result in (old, new):
                     self.assertLess(result["initial_seconds"], 3.0)
                     self.assertLess(result["max_seconds"], .2)
                 self.assertGreaterEqual(new["hp"], old["hp"])
                 self.assertLessEqual(new["tower"], old["tower"])
-                yield start, old, new
+            yield start, old, new
 
     def test_scout_helps_pinned_assault(self):
         for _, old, new in self.compare(CEQ6CX, 10, 2, 1, 0, (82, 86, 88), 116):
@@ -159,6 +160,29 @@ class HandoverTests(unittest.TestCase):
             else:
                 self.assertIsNotNone(new["first"])
                 self.assertLessEqual(new["first"], 95)
+
+    def test_keep_double_shot_for_final_tower(self):
+        for _, old, new in self.compare(KTBGBF, 7, 9, 0, 1, (265, 270, 275), 335, ("v328", "v329")):
+            self.assertAlmostEqual(old["tower"], .5)
+            self.assertEqual(new["tower"], 0)
+            self.assertGreater(new["home"], 0)
+            self.assertEqual(new["shots"][-2:], [322, 325])
+
+    def test_finish_at_grass_edge(self):
+        for _, old, new in self.compare(KTBGBF, 2, 5, 1, 0, (129, 132, 135), 155, ("v328", "v329")):
+            self.assertEqual(old["assault"], 4)
+            self.assertEqual(new["assault"], 0)
+
+    def test_keep_contact_after_first_elimination(self):
+        # Include the next incoming heavy hit after the home shield expires.
+        for _, old, new in self.compare(KTBGBF, 3, 2, 0, 0, (115, 118, 122), 252, ("v328", "v329")):
+            self.assertGreater(old["heavy"], 0)
+            self.assertEqual(new["heavy"], 0)
+            self.assertGreater(new["home"], old["home"])
+
+    def test_approaching_runner_reverses(self):
+        for _, old, new in self.compare(KTBGBF, 8, 7, 1, 1, (68, 72, 73), 103, ("v328", "v329")):
+            self.assertLess(new["assault"], old["assault"])
 
 
 if __name__ == "__main__":
