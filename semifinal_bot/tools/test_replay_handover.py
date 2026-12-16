@@ -38,6 +38,7 @@ SEVEN_9Z453 = "0860e901c09c2ce90f97c6a1252328dc"
 R3U8HT = "54457ad21f10b8b5d20bbf6dd73e2fc7"
 EIGHT_W7K9S = "ae1a532f36f75e01ba7b701e8304fc84"
 RB96CV = "a089ecdbee0729f062d1b3df75b815fb"
+YKGZW5 = "9afb80b29c38ee1a8961deea3b6108e2"
 
 
 def restore_record(arena, record, fired):
@@ -515,6 +516,26 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual(new["tower"], 23)
             self.assertGreater(new["hp"], old["hp"])
             self.assertGreater(new["home"], old["home"])
+
+    def test_scout_moves_before_lock_to_avoid_the_pursuer_on_landing(self):
+        # Follow the respawned assault so a scout death cannot truncate the comparison.
+        for _, old, new in self.compare(YKGZW5, 4, 7, 0, 1, (209, 213, 215, 217),
+                                        380, ("v344", "v345"), team=True):
+            self.assertEqual(new["tower"], 0)
+            self.assertGreaterEqual(new["home"], old["home"])
+            self.assertLess(new["end"], old["end"])
+
+    def test_scout_covers_a_runner_slowing_down_in_flight(self):
+        for _, old, new in self.compare(RB96CV, 8, 5, 0, 0, (76, 80), 186,
+                                        ("v344", "v345"), team=True):
+            self.assertEqual(new["shots"][0], 81)
+            self.assertEqual(new["assault"], 0)
+            self.assertGreater(new["home"], old["home"])
+        for _, old, new in self.compare(R3U8HT, 7, 6, 1, 0, (254, 256), 261,
+                                        ("v344", "v345"), team=True):
+            self.assertEqual(new["shots"], [257])
+            self.assertGreater(old["assault"], 0)
+            self.assertEqual(new["assault"], 0)
 
     def test_assault_uses_shield_time_for_a_clear_pair_past_the_wall(self):
         for match, game, starts in [(RB96CV, 5, (140, 146, 148, 151, 153)), (EIGHT_W7K9S, 9, (140, 147))]:
