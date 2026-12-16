@@ -21,6 +21,8 @@ CEQ6CX = "5134b6d79e1c64c536c7a3f01a51a4d8"
 LT2GM5 = "d2286a7aef4d2c7f41bee7d79716638f"
 JPFJAY = "b3738be611411d5d0e54d1da922ac880"
 KTBGBF = "d035472c25621de3c29ede981645355f"
+JWEWSR = "cba00a8f56e1a6ae01d4323fcf693fd6"
+A2MG4N = "ebb32dfe7f63aee6f9eeb16f15b156a0"
 
 
 def restore_record(arena, record, fired):
@@ -183,6 +185,37 @@ class HandoverTests(unittest.TestCase):
     def test_approaching_runner_reverses(self):
         for _, old, new in self.compare(KTBGBF, 8, 7, 1, 1, (68, 72, 73), 103, ("v328", "v329")):
             self.assertLess(new["assault"], old["assault"])
+
+    def test_reserve_burst_across_last_lock(self):
+        for _, old, new in self.compare(JWEWSR, 1, 0, 1, 1, (248, 254, 261), 380, ("v329", "v330")):
+            self.assertEqual(old["tower"], 7)
+            self.assertEqual(new["shots"][-4:], [345, 348, 363, 378])
+            self.assertEqual(new["tower"], 0)
+            self.assertLess(new["end"], 380)
+
+    def test_uncontested_scout_stays_with_pair(self):
+        for _, old, new in self.compare(JWEWSR, 4, 5, 0, 0, (65, 75, 86), 160, ("v329", "v330")):
+            self.assertEqual(old["tower"], 161)
+            self.assertEqual(new["tower"], 150)
+            self.assertEqual(new["home"], old["home"])
+
+    def test_scout_relieves_dying_runner(self):
+        for _, old, new in self.compare(JWEWSR, 5, 9, 1, 0, (155, 173, 188), 278, ("v329", "v330")):
+            self.assertEqual(old["tower"], 75)
+            self.assertEqual(new["tower"], 33)
+            self.assertEqual(new["home"], old["home"])
+
+    def test_heavy_waits_for_useful_damage(self):
+        for _, old, new in self.compare(A2MG4N, 1, 8, 0, 2, (297, 302, 308), 349, ("v329", "v330")):
+            self.assertEqual(new["shots"], [316])
+            self.assertEqual(new["tower"], 0)
+            self.assertLess(new["end"], old["end"])
+
+    def test_assault_avoids_duel_before_tower_lane(self):
+        for _, old, new in self.compare(A2MG4N, 6, 0, 1, 1, (235, 241, 245), 326, ("v329", "v330")):
+            self.assertEqual(old["shots"][:2], [246, 249])
+            self.assertEqual(new["shots"][:3], [246, 264, 267])
+            self.assertEqual(new["tower"], 0)
 
 
 if __name__ == "__main__":
