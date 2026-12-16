@@ -41,6 +41,7 @@ RB96CV = "a089ecdbee0729f062d1b3df75b815fb"
 YKGZW5 = "9afb80b29c38ee1a8961deea3b6108e2"
 NINE_B67TR = "83ad1f83fd965eb0f3f20e05891da121"
 NINE_N47T5 = "3215967ead1c67182f385ba2de73df9a"
+CZ37SX = "3a18e8dd6c597718ac192b5c9cf82f47"
 
 
 def restore_record(arena, record, fired):
@@ -580,6 +581,15 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual(new["assault"], 0)
             self.assertEqual(new["tower"], old["tower"])
             self.assertGreater(new["home"], old["home"])
+
+    def test_assault_passes_the_last_screen_outside_the_gate(self):
+        for _, old, new in self.compare(CZ37SX, 7, 8, 0, 1, (330, 340, 345), 375,
+                                        ("v347", "v348"), team=True):
+            self.assertEqual((old["home"], old["tower"]), (0, 15))
+            self.assertEqual((new["home"], new["tower"]), (43, 0))
+            self.assertEqual(new["shots"][-2:], [364, 367])
+            self.assertEqual(new["end"], 369)
+            self.assertGreater(new["scout"], old["scout"])
 
     def test_intercept_crossing_assault_before_it_leaves_the_bridge(self):
         for _, old, new in self.compare(NINE_N47T5, 3, 2, 0, 1, (42, 44, 46, 47), 128,
