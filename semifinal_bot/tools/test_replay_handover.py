@@ -23,6 +23,8 @@ JPFJAY = "b3738be611411d5d0e54d1da922ac880"
 KTBGBF = "d035472c25621de3c29ede981645355f"
 JWEWSR = "cba00a8f56e1a6ae01d4323fcf693fd6"
 A2MG4N = "ebb32dfe7f63aee6f9eeb16f15b156a0"
+LT4XBP = "0f0d18e29c36479a83b99bbc8895b479"
+FOUR_X27AJ = "79784d42cf85ac2f2a310ec46b99d0f2"
 
 
 def restore_record(arena, record, fired):
@@ -216,6 +218,38 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual(old["shots"][:2], [246, 249])
             self.assertEqual(new["shots"][:3], [246, 264, 267])
             self.assertEqual(new["tower"], 0)
+
+    def test_two_shots_left_on_pinned_heavy(self):
+        for _, old, new in self.compare(LT4XBP, 2, 8, 1, 0, (95, 101, 105), 181, ("v330", "v331")):
+            self.assertEqual(new["heavy"], 0)
+            self.assertGreater(new["home"], old["home"])
+            self.assertEqual(new["tower"], old["tower"])
+
+    def test_step_out_before_firing_double(self):
+        for _, old, new in self.compare(LT4XBP, 3, 6, 0, 1, (344, 350, 354), 425, ("v330", "v331")):
+            self.assertEqual(old["tower"], 7)
+            self.assertEqual(new["shots"][:2], [356, 359])
+            self.assertGreater(new["home"], 0)
+            self.assertEqual(new["tower"], 0)
+
+    def test_release_pinned_scout_during_reload(self):
+        path = CACHE / f"{FOUR_X27AJ}-3.json"
+        if not path.is_file():
+            self.skipTest(f"Missing official replay {path.name}")
+        records = json.loads(path.read_bytes())
+        # Spectator rounding gives the touching pair a gap of .75964.
+        # At less than .76 the engine rejects even separating moves.
+        # Perturb the same last recorded digit for both versions.
+        for row in records[213:249]:
+            row["frame"]["tanks"][2]["x"] -= .001
+        for version in ("v330", "v331"):
+            build_native(version)
+        for start in (238, 244, 248):
+            with self.subTest(start=start):
+                old, new = [handover(records, 4, 0, 0, start, 256, v) for v in ("v330", "v331")]
+                self.assertEqual(old["shots"], new["shots"])
+                self.assertEqual(new["tower"], 0)
+                self.assertLess(new["end"], old["end"])
 
 
 if __name__ == "__main__":
