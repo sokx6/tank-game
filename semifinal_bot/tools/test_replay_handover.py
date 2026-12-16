@@ -35,6 +35,7 @@ US6U5Y = "486c2133d61e6492c099dcec38d3b02f"
 F5XAHM = "3fd2d33a0ae4e540691dfaff58449061"
 FIVE_ZP3TU = "43254decaad157eed690741d5f05a0f3"
 SEVEN_9Z453 = "0860e901c09c2ce90f97c6a1252328dc"
+R3U8HT = "54457ad21f10b8b5d20bbf6dd73e2fc7"
 
 
 def restore_record(arena, record, fired):
@@ -512,6 +513,14 @@ class HandoverTests(unittest.TestCase):
             self.assertEqual(new["tower"], 23)
             self.assertGreater(new["hp"], old["hp"])
             self.assertGreater(new["home"], old["home"])
+
+    def test_reserve_double_while_returning_during_shield(self):
+        for _, old, new in self.compare(R3U8HT, 6, 0, 0, 1, (256, 260, 263), 347,
+                                        ("v341", "v342"), team=True):
+            self.assertEqual(old["shots"][:2], [264, 267])
+            self.assertEqual(new["shots"][:3], [264, 290, 293])
+            self.assertEqual(new["home"], old["home"])
+            self.assertLess(new["tower"], old["tower"])
 
     def test_distant_scout_does_not_cost_last_double(self):
         for _, old, new in self.compare(YMKWFU, 11, 0, 1, 1, (244, 248), 384,
