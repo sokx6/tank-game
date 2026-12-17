@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 import json
+from math import hypot
 from statistics import median
 
 from loss_retests import DEFENSE_SUBMISSION, PROGRESS, check_receipt, targets
@@ -44,6 +45,43 @@ def lead(ours, theirs):
     if theirs is None:
         return "先"
     return "先" if ours < theirs else "后" if ours > theirs else "同"
+
+
+def mortar_at_open(records, side, last_lock):
+    """Where was our heavy when the last shield actually expired?"""
+    if last_lock is None:
+        return "未破"
+    for row in records:
+        frame = row["frame"]
+        if frame["tick"] < last_lock:
+            continue
+        tower = next(t for t in frame["towers"] if t["side"] != side)
+        if tower["shield_ticks"] > 0:
+            continue
+        heavy = next((t for t in frame["tanks"]
+                      if t["side"] == side and t["role"] == "heavy"), None)
+        if heavy is None:
+            return "未知"
+        if heavy["hp"] <= 0:
+            return "阵亡"
+        gap = hypot(heavy["x"] - tower["x"], heavy["y"] - tower["y"])
+        return "九格内" if gap <= 9 else "溅射" if gap <= 11.5 else "射程外"
+    return "未解盾"
+
+
+def finish_report(rows):
+    # Count repeated maps and identical races once per opponent, so a
+    # duplicated game 11 does not overweight the same failed opening.
+    unique = set(rows)
+    counts = Counter((color, lead(us[3], them[3]), heavy, result)
+                     for _, _, color, result, us, them, heavy in unique)
+    print(f"末盾解除时的重装位置。{len(rows)} 局按对手、地图、阵营、攻塔时序、结果和位置分类去重后 {len(unique)} 局")
+    for color, turn in sorted({key[:2] for key in counts}):
+        parts = []
+        for state in sorted({h for c, t, h, _ in counts if (c, t) == (color, turn)}):
+            record = "/".join(str(counts[color, turn, state, k]) for k in "胜平负")
+            parts.append(f"{state} {record}")
+        print(color, turn, "胜/平/负", *parts)
 
 
 def sources(args):
@@ -112,8 +150,10 @@ def main():
     parser.add_argument("--opponent", help="对方名称的子串")
     parser.add_argument("--map", help="地图名称的子串")
     parser.add_argument("--details", action="store_true")
+    parser.add_argument("--finish", action="store_true", help="比较末锁先后和重装解盾时的位置")
     args = parser.parse_args()
     rows = []
+    finish = []
     missing = 0
     for opponent, key, number, tag in sources(args):
         if args.opponent and args.opponent not in opponent:
@@ -122,14 +162,20 @@ def main():
         if not path.is_file():
             missing += 1
             continue
-        row = game(json.loads(path.read_bytes()), opponent)
+        records = json.loads(path.read_bytes())
+        row = game(records, opponent)
         if args.map and args.map not in row[0]:
             continue
         if args.details:
             print(tag, number, opponent, *row)
+        if args.finish:
+            heavy = mortar_at_open(records, "红蓝".index(row[1]), row[3][3])
+            finish.append((opponent, *row, heavy))
         rows.append(row)
     print(f"选中 {len(rows)} 局，缺回放 {missing} 局（地图过滤前）。只统计已缓存样本。")
     report(rows)
+    if args.finish:
+        finish_report(finish)
 
 
 if __name__ == "__main__":

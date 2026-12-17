@@ -1,6 +1,6 @@
 import unittest
 
-from side_tempo import game, lead
+from side_tempo import game, lead, mortar_at_open
 
 
 def fixture():
@@ -15,6 +15,19 @@ def fixture():
 
 
 class SideTempo(unittest.TestCase):
+    def test_last_open_uses_recorded_shield_and_matching_side(self):
+        rows = fixture()
+        for i, row in enumerate(rows):
+            f = row["frame"]
+            f["towers"][1].update(x=6, y=12, shield_ticks=max(0, 4-i))
+            f["tanks"] = [dict(side=0, role="heavy", x=6, y=12, hp=0),
+                          dict(side=1, role="heavy", x=16, y=12, hp=i)]
+        self.assertEqual(mortar_at_open(rows[:-1], 1, 2), "未解盾")
+        self.assertEqual(mortar_at_open(rows, 1, 2), "溅射")
+        rows[-1]["frame"]["tanks"][1]["hp"] = 0
+        self.assertEqual(mortar_at_open(rows, 1, 2), "阵亡")
+        self.assertEqual(mortar_at_open(rows, 1, None), "未破")
+
     def test_blue_hits_red_tower_even_when_arrays_are_reversed(self):
         data = fixture()
         data.insert(3, data[2])

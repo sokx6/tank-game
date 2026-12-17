@@ -38,6 +38,39 @@ class SideIntercepts(unittest.TestCase):
         self.assertEqual(new.towers[1].hp, old.towers[1].hp)
         self.assertEqual(new.towers[1].hp, 268)
 
+    def test_roof_heavy_crosses_inside_when_lower_lane_has_only_a_mortar(self):
+        data = self.replay("214d5e8f9e552560a2b5bdd611d4ed45-5")
+        old, new = (replay_segment(data, 1, v, 120) for v in ("v384", "v385"))
+        self.assertLess(old.tanks[5].hp, 16)
+        self.assertEqual(new.tanks[5].hp, 100)
+        self.assertLess(new.towers[0].hp, old.towers[0].hp)
+        self.assertGreaterEqual(new.towers[1].hp, old.towers[1].hp)
+
+    def test_moon_mortar_escapes_last_pocket_before_marker_reaches_it(self):
+        data = self.replay("214d5e8f9e552560a2b5bdd611d4ed45-6")
+        frames = frames_of(data)
+        arena = field(4)
+        arena.tick = 300
+        for tower, hp, locks, shield in zip(arena.towers, (86, 75), (1, 0), (0, 30)):
+            tower.hp, tower.shields_used, tower.shield_until = hp, 3-locks, 300+shield
+        for tank, state in zip(arena.tanks, frames[300]["tanks"]):
+            tank.x, tank.y, tank.hp = state["x"], state["y"], state["hp"]
+            tank.h, tank.turret_heading = state["heading"], state["turret_heading"]
+            tank.skill_ready_at = tank.boost_ready_at = 440
+            tank.reload = 30 if tank.id == 2 else 10
+            if not tank.hp:
+                tank.respawn = 360
+        if not (BUILD / "v385.exe").exists():
+            build("v385")
+        with closing(ProcessPlayer(BUILD / "v385.exe", 0)) as player:
+            while arena.tick < 345:
+                actions = player.decide(arena)
+                actions.update(recorded_driver(arena, frames, 1))
+                arena.step(actions)
+        self.assertLess(arena.tanks[2].x, 24)
+        self.assertGreaterEqual(arena.tanks[2].hp, 68)
+        self.assertLessEqual(arena.towers[1].hp, 43)
+
     def test_blue_grass_stops_the_mortar_before_the_supply_pad(self):
         data = self.replay("a43a968d4a0fe982eefb87edd003b07a-3")
         old, new = (replay_segment(data, 1, v, 160) for v in ("v380", "v381"))
