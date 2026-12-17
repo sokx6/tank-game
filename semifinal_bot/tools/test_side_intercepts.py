@@ -23,6 +23,49 @@ def replay_segment(records, side, version, end):
     return arena
 
 
+def branch_mortar(records, side, version, start, end):
+    """Warm the driver with observed hulls, then replay with skills disabled.
+
+    Commands, existing projectiles, respawns and visibility are approximate.
+    Use this to compare reactions to a late pursuit, not to infer live wins.
+    """
+    arena = field(next(i for i in range(MAPS)
+                       if field(i).terrain.name == records[0]["map"]["name"]))
+    frames = frames_of(records)
+    if not (BUILD / f"{version}.exe").exists():
+        build(version)
+    last = [-99] * 6
+    launches = []
+    with closing(ProcessPlayer(BUILD / f"{version}.exe", side)) as player:
+        while arena.tick < end and not arena.result:
+            tick = arena.tick
+            if tick <= start:
+                frame = frames[tick]
+                for row in frame["towers"]:
+                    tower = arena.towers[row["side"]]
+                    tower.hp = row["hp"]
+                    tower.shields_used = 3 - row["locks"]
+                    tower.shield_until = tick + row["shield_ticks"]
+                for event in frame["fx"]:
+                    if event[0] == "fire" and len(event) > 4:
+                        last[event[4]] = tick
+                for row in frame["tanks"]:
+                    tank = arena.tanks[row["id"]]
+                    tank.x, tank.y, tank.hp = row["x"], row["y"], row["hp"]
+                    tank.h, tank.turret_heading = row["heading"], row["turret_heading"]
+                    tank.respawn = tick + 10 * row["respawn"] if tank.hp <= 0 else 0
+                    tank.shield_until = tick + int(row["shield"])
+                    tank.skill_ready_at = tank.boost_ready_at = 500
+                    cycle = 35 if tank.role == "heavy" else 15
+                    tank.reload = max(0, last[tank.id] + cycle - tick)
+            actions = player.decide(arena)
+            actions.update(recorded_driver(arena, frames, 1-side))
+            arena.step(actions)
+            if tick >= start and arena.tanks[side*3 + 2].fired:
+                launches.append(arena.tick)
+    return arena, launches
+
+
 class SideIntercepts(unittest.TestCase):
     def replay(self, key):
         path = CACHE / f"{key}.json"
@@ -37,6 +80,38 @@ class SideIntercepts(unittest.TestCase):
         self.assertEqual(new.towers[0].hp, 300)
         self.assertEqual(new.towers[1].hp, old.towers[1].hp)
         self.assertEqual(new.towers[1].hp, 268)
+
+    def test_moon_return_advances_three_consecutive_launches(self):
+        data = self.replay("321df0650b0510211b0362ee47fa3a74-2")
+        old, before = branch_mortar(data, 1, "v386", 235, 381)
+        new, after = branch_mortar(data, 1, "v387", 235, 381)
+        self.assertEqual(before[:3], [272, 307, 342])
+        self.assertEqual(after[:3], [267, 302, 337])
+        self.assertEqual(old.towers[0].hp, 13)
+        self.assertEqual(new.towers[0].hp, 0)
+
+    def test_station_runner_passes_below_oncoming_runner(self):
+        data = self.replay("b65f9cd18a94410cf560c9c9c508755a-7")
+        old, new = (replay_segment(data, 0, v, 114) for v in ("v386", "v387"))
+        self.assertGreater(old.towers[1].hp, 225)
+        self.assertEqual(new.towers[1].hp, 225)
+
+    def test_wire_mortar_evades_scout_without_skipping_a_shot(self):
+        data = self.replay("321df0650b0510211b0362ee47fa3a74-4")
+        old, before = branch_mortar(data, 1, "v386", 126, 181)
+        new, after = branch_mortar(data, 1, "v387", 126, 181)
+        self.assertEqual(before, [146, 181])
+        self.assertEqual(before, after)
+        self.assertGreater(new.tanks[5].hp, old.tanks[5].hp)
+        self.assertEqual(new.towers[0].hp, old.towers[0].hp)
+
+    def test_grass_second_mortar_uses_top_edge_of_divider(self):
+        data = self.replay("321df0650b0510211b0362ee47fa3a74-7")
+        old, before = branch_mortar(data, 0, "v386", 262, 370)
+        new, after = branch_mortar(data, 0, "v387", 262, 370)
+        self.assertGreater(new.tanks[2].hp, old.tanks[2].hp)
+        self.assertLess(after[-1], before[-1])
+        self.assertLess(new.towers[1].hp, old.towers[1].hp)
 
     def test_gate_runner_crosses_open_slot_below_shield_duel(self):
         data = self.replay("b6bc88fb5935536846a8471637afa54a-2")
