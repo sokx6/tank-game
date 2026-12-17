@@ -1,0 +1,94 @@
+#pragma once
+
+#include "../bot.hpp"
+
+namespace zcy {
+
+// Coming back after the first lock, stay below the north partition.
+// The one-cell gap borders the void. Enter it straight, without cutting
+// the east corner or turning into a runner parked in the grass.
+inline Vec Bot::moon_return(const Tank& tank, Vec drive, bool boost) {
+    if (side!=1 || field_name!=u8"青年园·月下回廊" ||
+        towers[0].locks>=3 || towers[0].locks==0) return drive;
+    const Vec p=tank.pos;
+    if (tick>moon_return_until) {
+        if (p.x<27.5 || p.x>29.5 || p.y<8.35 || p.y>9.3 ||
+            !std::any_of(allies.begin(),allies.end(),[](const Tank& a){
+                return a.role!="heavy" && a.pos.x<12.;
+            })) return drive;
+        moon_return_until=tick+68;
+    }
+    if (p.x<15.9 || p.y<7.24 || p.y>9.75) return drive;
+    constexpr Vec path[]={{15.74,8.75},{18.44,8.58},{19.3,7.5},
+                          {22.49,7.5},{23.47,8.49},{26.43,8.53}};
+    for (const Vec& q:path) {
+        if (q.x>p.x-.08 || !clear_path(p,q)) continue;
+        return safe_mortar_steer(tank,q,drive,boost);
+    }
+    return drive;
+}
+
+// Keep a wall between a pursuer and the mortar during the long reload.
+// Use the side of the wall opposite the incoming direct-fire vehicles.
+inline Vec Bot::shelter_mortar(const Tank& tank, Vec drive, bool boost) {
+    const bool store=side==1 && field_name==u8"拓竹·线材料仓";
+    const bool grass=side==0 && field_name==u8"喻园·折线草廊";
+    const bool platform=side==1 && field_name==u8"云端·悬空平台";
+    if ((!store && !grass && !platform) || incoming_mortar_targets(tank,7)) return drive;
+    const Tower& tower=towers[1-side];
+    const Vec p=tank.pos;
+    if (platform) {
+        // A respawned attacker must go around the L before reaching
+        // the mortar. Switch sides of the wall while it is still north.
+        if (p.y<9.4 || p.y>15.7 || p.x<8.2 || p.x>13.5) return drive;
+        if (tick>shutter_until) {
+            if (tower.locks!=1 || p.x>10.6 || p.y<14. || tank.hp<=32.) return drive;
+            const bool chased=std::any_of(enemies.begin(),enemies.end(),[](const Tank& e){
+                return e.role=="assault" && e.hp>48 && e.pos.x<9. &&
+                    e.pos.y>8. && e.pos.y<13.7 && e.velocity.y>.05;
+            });
+            if (!chased) return drive;
+            shutter_until=tick+64;
+        }
+        for (const Vec q:{Vec{11.12,11.28},Vec{12.51,12.39},Vec{12.52,14.61}})
+            if (clear_path(p,q)) return safe_mortar_steer(tank,q,drive,boost);
+        return drive;
+    }
+    if (store) {
+        if (p.y<15.28 || p.y>18.1 || p.x<7.8 || p.x>14.9) return drive;
+        if (tick>shutter_until) {
+            // The runner is down and the scout is approaching along the
+            // west face of the long divider. Leave before it turns south.
+            if (tower.locks!=3 || tower.hp>240 || p.x>10.4 ||
+                std::any_of(allies.begin(),allies.end(),[](const Tank& a){
+                    return a.role=="assault" && a.hp>0.;
+                })) return drive;
+            bool chasing=false;
+            for (const auto& e:enemies)
+                if (e.role=="scout" && e.pos.x<9. && e.pos.y>9. &&
+                    e.pos.y<p.y && e.velocity.y>.08) chasing=true;
+            if (!chasing) return drive;
+            shutter_until=tick+94;
+        }
+        const Vec station{13.84,16.7};
+        return safe_mortar_steer(tank, clear_path(p,station) ? station :
+                                 Vec{11.43,16.66}, drive, boost);
+    }
+    if (p.x<14.2 || p.x>25.5 || p.y<12.1 || p.y>16.4) return drive;
+    if (tick>shutter_until) {
+        if (tower.locks!=1 || p.x>19.75 || tank.hp<=48.) return drive;
+        bool bottom=false;
+        for (const auto& e:enemies)
+            if (e.role=="assault" && e.pos.x>p.x && e.pos.x<26.8 &&
+                e.pos.y>15.2 && e.pos.y<18.8) bottom=true;
+        if (!bottom) return drive;
+        shutter_until=tick+80;
+    }
+    // The lower edge leads directly to the waiting runner. Clear the
+    // north corner before heading for the firing position behind it.
+    const Vec station{22.64,13.41};
+    return safe_mortar_steer(tank, clear_path(p,station) ? station :
+                             Vec{20.35,13.42}, drive, boost);
+}
+
+}  // namespace zcy
