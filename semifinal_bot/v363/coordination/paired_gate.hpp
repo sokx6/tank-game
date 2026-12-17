@@ -1,0 +1,74 @@
+#pragma once
+
+#include "../bot.hpp"
+
+namespace zcy {
+
+// Split two adjacent, destructible panels across independent reloads.
+// Remember both centres across map revisions, even if the nearer panel
+// breaks before the mortar comes into range.
+inline void Bot::plan_gate_entry() {
+    if (tick == 0 && covers.size() == 2) {
+        const Rect& a = covers[0].rect;
+        const Rect& b = covers[1].rect;
+        if (a.w != 1 || b.w != 1 || a.y != b.y || a.h != b.h || a.h < 4 ||
+            std::abs(a.x-b.x) != 1 || !segment_intersects(towers[0].pos,towers[1].pos,a) ||
+            !segment_intersects(towers[0].pos,towers[1].pos,b)) return;
+        Vec near{a.x+.5,a.y+.5*a.h}, far{b.x+.5,b.y+.5*b.h};
+        if (distance(near,towers[side].pos)>distance(far,towers[side].pos))
+            std::swap(near,far);
+        paired_gate = {true,near,far};
+    }
+    if (!paired_gate.active) return;
+    if (tick > 78 || towers[1-side].hp < 300 || allies.size() < 3 ||
+        (!covers.empty() && tick > 57)) paired_gate.active = false;
+}
+
+inline const Cover* Bot::assigned_panel(const Tank& tank, Vec origin, Vec& aim) const {
+    const bool heavy = tank.role == "heavy";
+    const Vec centre = heavy ? paired_gate.far_panel : paired_gate.near_panel;
+    for (const auto& c : covers) {
+        if (!segment_intersects(centre,centre,c.rect)) continue;
+        if (heavy) {
+            if (!cover_aim(origin,c.rect,true,aim)) return nullptr;
+        } else {
+            // Both rounds have to cross the face of the same panel. A
+            // shot aimed at its corner may hit the permanent wall instead.
+            aim = centre;
+            const double gap = distance(origin,aim);
+            if (gap > 12.3 || resource_blocks(origin,aim) ||
+                lane_intercepted(origin,(aim-origin).unit(),gap,1)) return nullptr;
+            for (const Rect& wall : walls)
+                if (!segment_intersects(centre,centre,wall) &&
+                    segment_intersects(origin,aim,wall)) return nullptr;
+        }
+        return &c;
+    }
+    return nullptr;
+}
+
+inline Vec Bot::steer_gate_entry(const Tank& tank, Vec drive, bool boost) const {
+    const Vec forward = paired_gate.far_panel-paired_gate.near_panel;
+    const double remaining = dot(paired_gate.near_panel-tank.pos,forward);
+    if (remaining < -2.5 || !shots.empty() || incoming_mortar_targets(tank,8) ||
+        plan_tower_shot(tank.pos,tank.role=="heavy",true).impact) return drive;
+    for (const auto& enemy : enemies)
+        if (distance(tank.pos,enemy.pos) < 4.) return drive;
+    // Leave a separate centre line for the scout. Approach above or
+    // below the home tower before turning into the opening.
+    const bool runner = tank.role=="assault";
+    const double offset = runner ? -1.26 : tank.role=="heavy" ? 1.26 : 0.;
+    Vec goal = paired_gate.far_panel + forward*2. + Vec{0.,offset};
+    if (remaining > 7. && offset)
+        goal = paired_gate.near_panel - forward*6. + Vec{0.,offset*1.77};
+    if (remaining > 7. && !offset) return drive;
+    const Vec steer = (goal-tank.pos).unit();
+    double yaw = tank.heading;
+    const Vec next = drive_position(tank.pos,drive_step(steer,yaw,next_move_speed(tank,boost)));
+    for (const auto& ally : allies)
+        if (tank.id != ally.id && segment_distance(tank.pos-ally.pos,
+                next-ally.pos-ally.velocity)<.78) return drive;
+    return steer;
+}
+
+}  // namespace zcy
