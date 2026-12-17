@@ -285,6 +285,9 @@ def main() -> None:
         command.add_argument("code")
 
     args = parser.parse_args()
+    if args.action == "upload":
+        from compare_previous import require_win
+        require_win(args.file)
     session = connect()
     if args.action == "restore-defense":
         restore_defense(session)

@@ -96,6 +96,21 @@ class SideIntercepts(unittest.TestCase):
         self.assertGreater(old.towers[1].hp, 225)
         self.assertEqual(new.towers[1].hp, 225)
 
+    def test_roof_runner_waits_for_double_and_converts_last_hit(self):
+        data = self.replay("d150f3bd35f506f45ee015a1ed070725-4")
+        old, new = (replay_segment(data, 0, v, 259) for v in ("v387", "v388"))
+        self.assertEqual(old.towers[1].hp, 1)
+        self.assertEqual(new.towers[1].hp, 0)
+        self.assertGreater(new.towers[0].hp, 0)
+        self.assertLess(new.tick, old.tick)
+
+    def test_grove_scout_joins_mortar_after_runner_interception(self):
+        data = self.replay("d150f3bd35f506f45ee015a1ed070725-3")
+        old, new = (replay_segment(data, 1, v, 195) for v in ("v387", "v388"))
+        self.assertGreater(old.towers[0].hp, 150)
+        self.assertEqual(new.towers[0].hp, 150)
+        self.assertGreaterEqual(new.towers[1].hp, old.towers[1].hp)
+
     def test_wire_mortar_evades_scout_without_skipping_a_shot(self):
         data = self.replay("321df0650b0510211b0362ee47fa3a74-4")
         old, before = branch_mortar(data, 1, "v386", 126, 181)
@@ -271,6 +286,15 @@ class SideIntercepts(unittest.TestCase):
         self.assertFalse(new.tanks[5].alive)
         self.assertEqual(old.towers[1].hp, new.towers[1].hp)
         self.assertTrue(new.tanks[0].alive)
+
+    def test_blue_bend_relieves_a_wounded_runner_before_the_final_lock(self):
+        data = self.replay("2ef1e494f7c28dabf15d0119f742fb5e-7")
+        (old, before), (new, after) = (
+            branch_mortar(data, 1, v, 157, 208) for v in ("v387", "v388"))
+        self.assertGreater(old.tanks[3].x, 14)
+        self.assertLess(new.tanks[3].x, 11)
+        self.assertEqual(old.tanks[3].hp, new.tanks[3].hp)
+        self.assertEqual(before, after)
 
     def test_scout_clears_upper_gate_without_cutting_off_mortar(self):
         data = self.replay("b740681cb2bd639bc2c173c22de368c2-5")

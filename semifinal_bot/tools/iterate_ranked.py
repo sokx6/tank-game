@@ -13,6 +13,7 @@ from pathlib import Path
 import requests
 
 from build import BUILD, ROOT as BOT, build
+from compare_previous import require_win
 from export_assault_routes import export as export_routes
 from export_volley_stations import export as export_stations
 from review_ranked import CACHE, review
@@ -181,6 +182,7 @@ def prepare(state, match, session):
 def publish(state, session):
     version = state["candidate"]
     archive = BUILD / f"semifinal-{version}.zip"
+    require_win(archive)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     rows = get_json(session, SUBMISSIONS)["rows"]
     row = next((r for r in rows if r["sha256"] == digest), None)

@@ -14,6 +14,7 @@ from pathlib import Path
 import requests
 
 from build import BUILD, ROOT as BOT, build
+from compare_previous import require_win
 from learn_openings import book, export, observed_outcomes, revise
 from review_ranked import CACHE, review
 from series_report import OUTPUT, show
@@ -253,6 +254,7 @@ def activated(session, frozen):
 def publish(session, st, *, playing=None):
     name = st["candidate"]
     archive = BUILD / f"semifinal-{name}.zip"
+    require_win(archive)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     active, rows = activated(session, st["official"])
     entry = next((row for row in rows if row["sha256"] == digest), None)

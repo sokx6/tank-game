@@ -30,7 +30,8 @@ class PublishPolicyTests(unittest.TestCase):
                                  official=[DEFENSE_SUBMISSION])
                     session = Mock()
                     session.post.return_value.json.return_value = {"id": 1700}
-                    with patch.object(module, "BUILD", root), patch.object(module, "get_json") as get:
+                    with patch.object(module, "BUILD", root), patch.object(module, "get_json") as get, \
+                            patch.object(module, "require_win") as check:
                         get.side_effect = [{"rows": before}, {"rows": after}] + ([{"rows": after}] if not existing else [])
                         if module is top_five:
                             with patch.object(module, "log"):
@@ -38,6 +39,7 @@ class PublishPolicyTests(unittest.TestCase):
                         else:
                             with patch.object(module, "save"), patch.object(module, "event"):
                                 module.publish(state, session)
+                    check.assert_called_once_with(archive)
                     self.assertEqual(state["submission"], 1700)
                     session.put.assert_not_called()
                     self.assertEqual(session.post.call_count, int(not existing))
