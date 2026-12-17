@@ -287,6 +287,46 @@ class SideIntercepts(unittest.TestCase):
         self.assertEqual(old.towers[1].hp, new.towers[1].hp)
         self.assertTrue(new.tanks[0].alive)
 
+    def test_roof_mortar_takes_the_ramp_before_the_upper_ambush(self):
+        data = self.replay("57e2c05179fc6586c88ea396dc0d204a-4")
+        old, new = (replay_segment(data, 1, v, 140) for v in ("v389", "v390"))
+        self.assertFalse(old.tanks[5].alive)
+        self.assertTrue(new.tanks[5].alive)
+        self.assertLessEqual(new.towers[0].hp, 225)
+
+    def test_print_mortar_escapes_two_sided_crossfire(self):
+        data = self.replay("57e2c05179fc6586c88ea396dc0d204a-1")
+        old, _ = branch_mortar(data, 0, "v389", 56, 105)
+        new, _ = branch_mortar(data, 0, "v390", 56, 105)
+        self.assertGreater(new.tanks[2].hp, old.tanks[2].hp)
+        self.assertLess(new.tanks[2].y, 14.)
+        self.assertLess(new.towers[1].hp, old.towers[1].hp)
+
+    def test_final_mortar_shortens_only_a_lethal_unshielded_flight(self):
+        def impact(version, hp, shield):
+            arena = field(1)
+            arena.tick = 300
+            for tank in arena.tanks:
+                if tank.id != 2:
+                    tank.hp, tank.respawn = 0, 500
+            mortar = arena.tanks[2]
+            mortar.x, mortar.y, mortar.h, mortar.turret_heading = 22., 12., 0., 0.
+            mortar.reload = 0
+            tower = arena.towers[1]
+            tower.shields_used, tower.hp, tower.shield_until = 3, hp, 300 + shield
+            if not (BUILD / f"{version}.exe").exists():
+                build(version)
+            with closing(ProcessPlayer(BUILD / f"{version}.exe", 0)) as player:
+                while not arena.result and arena.tick < 312:
+                    arena.step(player.decide(arena))
+            return arena.tick, tower.hp
+
+        self.assertEqual(impact("v389", 13, 0), (310, 0))
+        self.assertEqual(impact("v390", 13, 0), (307, 0))
+        self.assertEqual(impact("v390", 32, 0), (309, 0))
+        self.assertEqual(impact("v390", 13, 10), (310, 0))
+        self.assertEqual(impact("v390", 65, 0), (312, 33))
+
     def test_platform_mortar_changes_wall_sides_before_the_respawn_attack(self):
         data = self.replay("55011c24e7edca75c71afaed5accba17-6")
         old, before = branch_mortar(data, 1, "v388", 199, 266)
