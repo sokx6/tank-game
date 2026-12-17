@@ -30,6 +30,22 @@ class SideIntercepts(unittest.TestCase):
             self.skipTest(f"Missing cached replay {key}")
         return json.loads(path.read_bytes())
 
+    def test_blue_grass_stops_the_mortar_before_the_supply_pad(self):
+        data = self.replay("a43a968d4a0fe982eefb87edd003b07a-3")
+        old, new = (replay_segment(data, 1, v, 160) for v in ("v380", "v381"))
+        self.assertTrue(old.tanks[2].alive)
+        self.assertFalse(new.tanks[2].alive)
+        self.assertGreater(new.towers[1].hp, old.towers[1].hp)
+        self.assertLessEqual(new.towers[0].hp, 225)
+
+    def test_red_grove_passes_below_the_screen_and_breaks_first_lock(self):
+        data = self.replay("e57a183d3f00905fcee24e3a808e679a-2")
+        old, new = (replay_segment(data, 0, v, 120) for v in ("v381", "v382"))
+        self.assertGreater(old.towers[1].hp, 225)
+        self.assertEqual(new.towers[1].hp, 225)
+        self.assertGreater(new.tanks[1].hp, old.tanks[1].hp)
+        self.assertGreater(new.tanks[1].x, 18)
+
     def test_crossing_reaches_upper_runner_before_second_lock(self):
         data = self.replay("6d4c60a4f7de4b9c5f3ae2ae1287c8f8-2")
         old, new = (replay_segment(data, 1, v, 175) for v in ("v369", "v370"))
