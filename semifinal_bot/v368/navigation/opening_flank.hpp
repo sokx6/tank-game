@@ -1,0 +1,167 @@
+#pragma once
+
+#include "../bot.hpp"
+
+namespace zcy {
+
+// When all three enemy hulls commit to the middle, a scout already
+// outside the wall should not keep reversing toward an unreachable
+// mark. Find the first clear tower angle along its current outer lane.
+inline bool Bot::scout_outer_shot(const Tank& scout, Vec& goal) {
+    const Tower& target=towers[1-side];
+    if (tick<35 || tick>125 || target.locks<3 || scout.hp<80 ||
+        incoming_mortar_targets(scout,7)) return false;
+    for (const Tank& enemy : enemies)
+        if (distance(enemy.pos,scout.pos)<4.5) {
+            scout_outer_until=-1;
+            return false;
+        }
+    if (tick>scout_outer_until) {
+        if (tick>70 || enemies.size()!=3 || std::abs(scout.pos.y-target.pos.y)<6. ||
+            distance(scout.pos,target.pos)<16.) return false;
+        for (const auto& enemy : enemies)
+            if (std::abs(enemy.pos.y-target.pos.y)>2.5 ||
+                std::abs(enemy.pos.x-target.pos.x)<6.) return false;
+        // Sample only reachable straight runs. A bent route will need
+        // ordinary path planning if a wall or a vehicle closes the slot.
+        const double forward=target.pos.x>scout.pos.x ? 1. : -1.;
+        double best=INF;
+        for (double shift : {0.,.25,-.25,.5,-.5,1.,-1.}) {
+            for (double run=4.;run<=15.;run+=.25) {
+                const Vec place=scout.pos+Vec{run*forward,shift};
+                if (distance(place,target.pos)>13.65 || !clear_path(scout.pos,place)) continue;
+                auto shot=plan_tower_shot(place,false,false);
+                if (!shot.impact || resource_blocks(place,shot.aim)) continue;
+                const double due=4.*run+shot.impact+std::abs(shift);
+                if (due<best) { best=due; scout_outer_goal=place; }
+                break;
+            }
+        }
+        if (best==INF) return false;
+        scout_outer_until=tick+int(std::ceil(best))+5;
+    }
+    if (plan_tower_shot(scout.pos,false,true).impact) {
+        scout_outer_goal=scout.pos;
+    } else if (!clear_path(scout.pos,scout_outer_goal) ||
+               distance(scout.pos,scout_outer_goal)<.08) {
+        scout_outer_until=-1;
+        return false;
+    }
+    scout_outer_tick=tick;
+    goal=scout_outer_goal;
+    return true;
+}
+
+// Clear the first bottleneck on the side that spawns behind it.
+inline bool Bot::opening_flank(const Tank& tank, Vec& goal) const {
+    const bool garden = side == 1 && field_name == u8"青年园·月下回廊";
+    const bool bridge = side == 0 && field_name == u8"云端·悬空平台";
+    const bool grass = side == 1 && field_name == u8"喻园·折线草廊";
+    if (tank.role != "assault" || (!garden && !bridge && !grass) || tick > 111 || tank.hp <= 24 ||
+        assault_started_siege || towers[1-side].locks != 3 ||
+        plan_tower_shot(tank.pos,false,true).impact) return false;
+    const auto stalled = stalled_ticks.find(tank.id);
+    if (stalled != stalled_ticks.end() && stalled->second >= 4) return false;
+    for (const auto& foe : enemies)
+        if (distance(foe.pos,tank.pos) < 1.5) return false;
+    // A delayed car rejoins a reachable leg without reversing to catch up.
+    const auto follow = [&](const auto& points) {
+        double nearest = INF;
+        for (size_t i=1; i<std::size(points); ++i)
+            nearest = std::min(nearest,segment_distance(points[i-1]-tank.pos,points[i]-tank.pos));
+        if (nearest > 1.45) return false;
+        const double sign = side == 1 ? -1. : 1.;
+        for (int i=int(std::size(points))-1; i>0; --i) {
+            const Vec p = points[i];
+            if (sign*(p.x-tank.pos.x) < -.07 || distance(p,tank.pos) < .15 ||
+                !clear_path(tank.pos,p) || enemy_blocks_path(tank,p)) continue;
+            goal = p;
+            return true;
+        }
+        return false;
+    };
+    if (grass) {
+        // The blue spawn faces a wall at x=24. Pass its upper corner
+        // and fire from cover before the opposing scout reaches the bend.
+        constexpr Vec path[] = {
+            {33.5,16.}, {26.1,15.5}, {22.6,15.50}, {19.1,15.91}, {17.55,15.95}
+        };
+        return follow(path);
+    }
+    if (garden) {
+        // Cross behind the home tower and trail the heavy through the
+        // upper gap. Cut through the grass, not the heavy's firing lane.
+        constexpr Vec path[] = {
+            {33.5,16.}, {32.20,13.75}, {31.95,11.15}, {31.65,10.42}, {30.1,9.96},
+            {27.55,9.65}, {24.8,8.91}, {23.46,8.55}, {23.4,7.50}, {21.3,7.48},
+            {20.46,7.45}, {20.3,6.45}, {18.,5.45}, {17.12,5.0}, {15.9,4.25},
+            {13.15,3.8}, {11.55,3.3}
+        };
+        return follow(path);
+    }
+    // Keep the lower bridge free for the heavy. Pass above the resource
+    // point and leave space for a scout entering the bridge from below.
+    constexpr Vec path[] = {
+        {2.50,8.00}, {8.15,7.58}, {11.40,7.45}, {13.88,6.51}, {15.42,5.56},
+        {17.80,5.50}, {19.65,5.55}, {21.52,5.60}
+    };
+    return follow(path);
+}
+
+// The regular opening driver also rewards proximity to the tower, which
+// pulls the assault back into the central funnel before it clears the wall.
+// Follow the actual bend on safe ticks and keep the driver's dodge otherwise.
+inline Vec Bot::steer_flank(const Tank& tank, Vec goal, Vec drive, bool boost) const {
+    if (!shots.empty() || incoming_mortar_targets(tank,8)) return drive;
+    const Vec delta = goal-tank.pos;
+    const double speed = next_move_speed(tank,boost);
+    const Vec steer = delta.unit()*std::min(1.,10.*delta.length()/speed);
+    double yaw = tank.heading;
+    const Vec next = drive_position(tank.pos,drive_step(steer,yaw,speed));
+    for (const auto* group : {&allies,&enemies})
+        for (const Tank& other : *group)
+            if (other.id != tank.id && segment_distance(tank.pos-other.pos,
+                    next-other.pos-other.velocity) < .82) return drive;
+    for (const Artillery& shell : artillery)
+        if (shell.ticks <= 8 && distance(next,shell.pos) <= 2.5+.37*(shell.ticks-1)) return drive;
+    return steer;
+}
+
+inline Vec Bot::line_up_grass_burst(const Tank& tank, Vec direction, bool boost) const {
+    // On the blue grass approach an enemy can cross the tower ray
+    // just as the gun loads. Pick a nearby release point for the pair,
+    // including the shot three ticks later. Don't override a real dodge.
+    if (side==1 && tank.role=="assault" && field_name==u8"喻园·折线草廊" &&
+        !tank.burst && tank.skill_ready && tank.reload<=5 &&
+        tick<75 && towers[1-side].hp==300 && shots.empty() &&
+        !incoming_mortar_targets(tank,6) && distance(tank.pos,towers[1-side].pos)<15.1) {
+        const int wait=std::max(1,tank.reload);
+        double best=INF;
+        const Vec preferred=direction;
+        for (int i=-2;i<16;++i) {
+            const Vec cmd=i==-2 ? preferred : i==-1 ? Vec{} :
+                Vec{std::cos(i*PI/8),std::sin(i*PI/8)};
+            Vec p=tank.pos;
+            double yaw=tank.heading;
+            bool clear=true;
+            for (int j=1;j<=wait;++j) {
+                const Vec q=drive_position(p,drive_step(cmd,yaw,next_move_speed(tank,boost)));
+                for (const auto* group : {&allies,&enemies})
+                for (const auto& other:*group)
+                    if (other.id!=tank.id && segment_distance(p-other.pos-other.velocity*(j-1),
+                            q-other.pos-other.velocity*j)<1.) clear=false;
+                p=q;
+            }
+            if (!clear) continue;
+            const TowerShot first=plan_tower_shot(p,false,true,wait);
+            if (!first.impact || !plan_tower_shot(p,false,true,wait+3).impact) continue;
+            const Vec aim=first.aim-p;
+            if (std::abs(angle_difference(std::atan2(aim.y,aim.x),tank.turret))>wait*PI/5) continue;
+            const double score=first.impact+.2*distance(preferred,cmd);
+            if (score<best) { best=score; direction=cmd; }
+        }
+    }
+    return direction;
+}
+
+}  // namespace zcy
