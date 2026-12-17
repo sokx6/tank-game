@@ -287,6 +287,21 @@ class SideIntercepts(unittest.TestCase):
         self.assertEqual(old.towers[1].hp, new.towers[1].hp)
         self.assertTrue(new.tanks[0].alive)
 
+    def test_platform_mortar_changes_wall_sides_before_the_respawn_attack(self):
+        data = self.replay("55011c24e7edca75c71afaed5accba17-6")
+        old, before = branch_mortar(data, 1, "v388", 199, 266)
+        new, after = branch_mortar(data, 1, "v389", 199, 266)
+        self.assertLess(new.tanks[5].y, 13)
+        self.assertGreater(new.tanks[5].hp, old.tanks[5].hp)
+        self.assertEqual(old.towers[0].hp, new.towers[0].hp)
+        self.assertLessEqual(after[1], before[1])
+
+    def test_red_spool_scout_meets_the_outer_runner_before_the_wall(self):
+        data = self.replay("55011c24e7edca75c71afaed5accba17-7")
+        old, new = (replay_segment(data, 0, v, 132) for v in ("v388", "v389"))
+        self.assertGreater(old.towers[1].hp, 225)
+        self.assertEqual(new.towers[1].hp, 225)
+
     def test_blue_bend_relieves_a_wounded_runner_before_the_final_lock(self):
         data = self.replay("2ef1e494f7c28dabf15d0119f742fb5e-7")
         (old, before), (new, after) = (
