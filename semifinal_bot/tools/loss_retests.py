@@ -8,6 +8,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TARGETS = ROOT / "semifinal_bot/loss_retest_targets.json"
 PROGRESS = ROOT / ".local/semifinal/loss-retests/progress.json"
+RECEIPTS = ROOT / ".local/semifinal/daily-submission"
+DEFENSE_SUBMISSION = 1606
 
 
 def targets():
@@ -25,6 +27,11 @@ def settled_result(detail, team, submission):
         raise ValueError("对手不在用户授权败局复测列表中")
     wins, losses = match["score_" + side], match["score_" + other]
     winner = match.get("winner")
+    games = match.get("games")
+    if games is not None and (not 6 <= games <= 11 or games < wins + losses or
+                              (games < 11 and max(wins, losses) != 6) or
+                              max(wins, losses) > 6 or min(wins, losses) < 0):
+        raise ValueError("小局数与完整 BO11 赛果不符")
     if winner not in (0, 1, None) or (winner is None and (wins != losses or not detail.get("rounds"))):
         raise ValueError("需要有效赛果，作废或未完成的系列不能作为复测")
     return dict(match=match["id"], room=match["room"], opponent=opponent,
@@ -33,8 +40,30 @@ def settled_result(detail, team, submission):
                 passed=(winner == (0 if side == "a" else 1) and wins == 6 and losses <= 3))
 
 
+def qualified_opponents(series, *, defense=False):
+    """Count each opponent once and keep fixed V350 defense out of candidate results."""
+    return {row["opponent"] for row in series if row["passed"]
+            and (row["submission"] == DEFENSE_SUBMISSION) == defense}
+
+
+def check_receipt(result):
+    """Fail closed on conflicting evidence, including a post-challenge V350 mix-up."""
+    room = result["room"]
+    if not isinstance(room, str) or not room.isalnum() or len(room) != 6:
+        raise ValueError("官网房间码无效")
+    receipt = RECEIPTS / (room + ".json")
+    if not receipt.is_file():
+        return  # Older and incoming games have no saved active challenge receipt.
+    state = json.loads(receipt.read_bytes())
+    if (state.get("phase") != "queued" or state.get("reply", {}).get("code") != room
+            or state.get("candidate") != result["submission"]
+            or state.get("defender") != result["opponent"]):
+        raise ValueError("房间回执与复测提交或对手不一致，须核对实际锁定版本")
+
+
 def record_result(detail, team, submission):
     result = settled_result(detail, team, submission)
+    check_receipt(result)
     progress = json.loads(PROGRESS.read_bytes()) if PROGRESS.exists() else {"series": []}
     prior = next((r for r in progress["series"] if r["match"] == result["match"]), None)
     if prior and prior != result:
@@ -63,9 +92,19 @@ def main():
         print(json.dumps(record_result(detail, team, args.submission), ensure_ascii=False))
     else:
         progress = json.loads(PROGRESS.read_bytes()) if PROGRESS.exists() else {"series": []}
-        for ident, row in targets().items():
+        registered = targets()
+        candidates = qualified_opponents(progress["series"]) & registered.keys()
+        defenses = qualified_opponents(progress["series"], defense=True) & registered.keys()
+        formal = {ident for ident, row in registered.items()
+                  if any(key.startswith("e4-") for key in row["evidence"])}
+        print(f"主动候选 {len(candidates)}/{len(registered)} 队达标，"
+              f"第4轮 {len(candidates & formal)}/{len(formal)}，"
+              f"补充对手 {len(candidates - formal)}/{len(registered)-len(formal)}。"
+              f"V350 防守另有 {len(defenses)} 队达标。")
+        for ident, row in registered.items():
             series = [r for r in progress["series"] if r["opponent"] == ident]
-            print(ident, row["name"], "达标" if any(r["passed"] for r in series) else "待验证",
+            print(ident, row["name"], "候选达标" if ident in candidates else
+                  "仅防守达标" if ident in defenses else "待验证",
                   [(r["wins"], r["losses"], r["submission"]) for r in series])
 
 

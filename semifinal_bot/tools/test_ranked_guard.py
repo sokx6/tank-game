@@ -103,8 +103,11 @@ class RankedGuardTests(unittest.TestCase):
                 check_challenge(board,team,rival,retest_loss=True)
         board["rows"][1]["team_id"] = 104
         board["challenge"]["ready"].append(104)
+        self.assertEqual(check_challenge(board,80,104,retest_loss=True)[1]["team_id"],104)
+        board["rows"][1]["team_id"] = 999
+        board["challenge"]["ready"].append(999)
         with self.assertRaises(ChallengeBlocked):
-            check_challenge(board,80,104,retest_loss=True)
+            check_challenge(board,80,999,retest_loss=True)
 
     def test_retest_still_obeys_lock_quota_and_cooldown(self):
         for field, value in (("locked",[34]),("current",{"code":"busy"}),

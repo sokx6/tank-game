@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import requests
-from loss_retests import targets as loss_retest_targets
+from loss_retests import DEFENSE_SUBMISSION, targets as loss_retest_targets
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +20,6 @@ SUBMISSIONS = "/api/team/semifinal/submissions"
 PRACTICE = "/api/team/semifinal/pvp-practice"
 STANDINGS = "/api/team/semifinal/elo?estimates=true"
 RANKED_TARGET = 5
-DEFENSE_SUBMISSION = 1606
 DAILY_CONTROL = ROOT / ".local/semifinal/daily-submission"
 
 
@@ -108,6 +107,13 @@ def save_daily_operation(state):
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     temp.replace(path)
+    # Keep the candidate, rival and restoration receipt after the next
+    # challenge replaces last.json. Only use a verified room code as a name.
+    code = (state.get("reply") or {}).get("code")
+    if state.get("phase") == "queued" and re.fullmatch(r"[A-Z0-9]{6}", str(code)):
+        receipt = DAILY_CONTROL / f"{code}.json"
+        temp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+        temp.replace(receipt)
 
 
 def recover_daily_operation(session):

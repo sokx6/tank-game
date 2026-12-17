@@ -84,6 +84,7 @@ class DailySubmissionTests(unittest.TestCase):
         self.assertEqual(self.selected,DEFENSE_SUBMISSION)
         self.assertTrue(self.journal()["restored"])
         self.assertTrue(self.journal()["retest_loss"])
+        self.assertEqual(json.loads((self.control / "SAMPLE.json").read_bytes()), self.journal())
         self.assertEqual(self.official,1585)
         self.session.post.assert_called_once()
 

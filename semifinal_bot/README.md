@@ -18,6 +18,8 @@ V360 为月下回廊蓝方和悬空平台红方增加突击分流进场路线，
 
 V361 让重装在开场遇到同行的侦察和重装时，先估算绕行和首次伤塔时间，再决定是否提前打一发越墙炮。候选为 1664。定向测试见 `tools/test_crossing_barrage.py`，线上结果见[日常前五挑战](日常前五挑战.md)。
 
+V362／1667 使用 `coordination/paired_gate.hpp` 让突击和重装分工拆除双闸，侦察沿中间通道推进。两侧破门与五段短回放对照见 `tools/test_paired_gate.py`。候选只在主动挑战入队时临时使用，防守仍为 V350／1606。
+
 第 4 轮的全部 100 个小局败局及逐局回放入口见[正式测评败局复盘](第4轮正式测评败局复盘.md)。覆盖 26 个对手，包括赢下系列中的小局失利。事件时间线和关键帧分析与完整视频播放分开记录。
 
 ## 目录
@@ -147,7 +149,9 @@ uv run --offline --with requests --with websocket-client python -X utf8 semifina
 uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/loss_retests.py <已结算比赛编号> --submission <实际锁定提交编号>
 ```
 
-目标清单在 `loss_retest_targets.json`，逐组成绩保存在忽略提交的 `.local/semifinal/loss-retests/progress.json`。记录前须核对入队回执与实际出战，不能把恢复后的 V350 记为主动候选。
+目标清单在 `loss_retest_targets.json`，逐组成绩保存在忽略提交的 `.local/semifinal/loss-retests/progress.json`。清单包含第 4 轮有小局失利的 26 队，以及前几轮正式或近期日常曾输掉整组的另外 5 队。统计按队伍去重，V350／1606 单列为防守成绩。仅统计本轮复测登记过的完整系列。历史正式胜场可供参考。
+
+从 R2K4RL 起，主动挑战回执按房间码保存在 `.local/semifinal/daily-submission/<房间码>.json`，登记时自动核对提交编号和对手。更早的系列及被动应战仍需核对实际出战，不能把恢复后的 V350 记为主动候选。
 
 这些操作不更换正式测评版本。Git 仅本地 commit，暂不 push。脚本测试使用模拟请求，测试不会消耗线上额度。
 
