@@ -1,0 +1,117 @@
+#pragma once
+
+#include "../bot.hpp"
+
+namespace zcy {
+
+// A lock at the far tower must not cancel a nearly complete interception.
+// Compare the last direct hit to an optimistic trip to our firing line.
+inline ScoutCover Bot::finish_home_mortar(const Tank& scout) {
+    const Tower& goal=towers[1-side];
+    const Tower& home=towers[side];
+    if (goal.locks!=1 || home.locks<1 || scout.hp<=48 || allies.size()<2 ||
+        incoming_mortar_targets(scout,6)) return {};
+    const Tank* gun=nullptr;
+    for (const Tank& foe:enemies) {
+        if (foe.role=="heavy") gun=&foe;
+        if (foe.role=="assault" && distance(foe.pos,scout.pos)<4.) return {};
+    }
+    if (!gun || gun->hp>48 || gun->shielded || distance(home.pos,gun->pos)>8. ||
+        !clear_shot(scout.pos,gun->pos) || resource_blocks(scout.pos,gun->pos,.03) ||
+        !clear_path(scout.pos,gun->pos)) return {};
+    const bool holding=tick<=finish_mortar_until && tick-finish_mortar_seen<=3;
+    const double gap=distance(scout.pos,gun->pos);
+    if (gap>(holding ? 3.4 : 1.65)) return {};
+    if (!holding) {
+        const int hits=int(std::ceil(gun->hp/16.));
+        const int delay=std::max(1,scout.reload)+(hits-1)*15;
+        const double fastest=std::max(0.,distance(scout.pos,goal.pos)-13.85)/.3625+10.;
+        // Trading one 10-point direct shot for a denied full mortar
+        // impact still leaves the other two attackers ahead in the race.
+        if (tick-finish_mortar_seen<45 || goal.shield<18 || delay>fastest+15. ||
+            (gun->reload_known && delay>=gun->reload+35)) return {};
+        finish_mortar_until=tick+delay+5;
+    }
+    finish_mortar_seen=tick;
+    if (shots.empty() || scout.shielded) pin_tick=tick;
+    return {gun,gun->pos};
+}
+
+// When both siege vehicles take the lake bridge, commit to the alley
+// between the two walls. Turning back to escort the upper runner halfway
+// through the alley leaves both enemy guns free at the bridge exit.
+inline bool Bot::cover_bridge(const Tank& scout, Vec& point, ScoutCover& chase) {
+    if (side!=0 || field_name!=u8"东九·湖光" || tick<40 || tick>102 ||
+        scout.hp<=48 || scout.pos.x<9.9 || scout.pos.x>13.75 ||
+        scout.pos.y>10.5 || incoming_mortar_targets(scout,6)) return false;
+    const Tank *runner=nullptr, *gun=nullptr;
+    for (const auto& foe:enemies) {
+        if (foe.role=="assault") runner=&foe;
+        if (foe.role=="heavy") gun=&foe;
+    }
+    const auto entering=[](const Tank* foe) {
+        return foe && foe->pos.x>=14. && foe->pos.x<=21.5 &&
+            foe->pos.y>=10.8 && foe->pos.y<=13.4;
+    };
+    if (entering(runner) && entering(gun) && tick<70 &&
+        scout.pos.x<11.9 && scout.pos.y<7.) bridge_seen=tick;
+    if (tick-bridge_seen>36 || (runner && runner->pos.y<8.)) return false;
+    if (scout.pos.y>8.4 && runner && runner->pos.x<16.5 &&
+        clear_shot(scout.pos,runner->pos)) return false;
+    constexpr Vec route[]={{13.91,10.64},{13.48,9.54},{10.55,8.64},
+                           {10.49,7.36},{10.48,4.51}};
+    for (const Vec p:route) {
+        if (p.y<scout.pos.y-.1 || distance(scout.pos,p)<.14 ||
+            !clear_path(scout.pos,p)) continue;
+        bridge_step=tick;
+        point=bridge_turn=p;
+        if (runner) chase={runner,p};
+        else if (gun) chase={gun,p};
+        return true;
+    }
+    return false;
+}
+
+// Hold the inner shoulder before the mortar can park at the supply
+// point. The runner in the outer grass repeatedly appears and vanishes.
+inline ScoutCover Bot::block_bend(const Tank& scout) {
+    if (side!=1 || field_name!=u8"喻园·折线草廊" || tick<49 || tick>174 ||
+        allies.size()<2 || scout.hp<=48 || scout.pos.y<9. || scout.pos.y>11. ||
+        towers[0].locks<1 || incoming_mortar_targets(scout,6)) return {};
+    const Tank* gun=nullptr;
+    for (const auto& foe:enemies) {
+        if (foe.role=="heavy") gun=&foe;
+        if (foe.role=="assault" && foe.hp<=16 && distance(foe.pos,scout.pos)<2.3 &&
+            clear_shot(scout.pos,foe.pos)) return {};
+    }
+    if (!gun || gun->shielded || gun->pos.y<9.75 || gun->pos.y>10.8 ||
+        gun->pos.x>19.85 || gun->pos.x>scout.pos.x+.05 ||
+        !clear_path(scout.pos,gun->pos)) return {};
+    const bool holding=tick-bend_seen<=3;
+    const double gap=distance(scout.pos,gun->pos);
+    if (holding) {
+        if (gap>3.4 || tick-bend_damage>32) return {};
+    } else if (tick>76 || tick-bend_seen<18 || gap>3.4 ||
+               gun->velocity.x<.1 || scout.hp<=80) return {};
+    // Leave a clear passing lane for the friendly mortar.
+    for (const auto& ally:allies) {
+        if (ally.id==scout.id) continue;
+        const Vec rel=scout.pos-ally.pos;
+        if (segment_distance(rel,rel+((gun->pos-scout.pos).unit()*.25-ally.velocity)*3.)<.82)
+            return {};
+    }
+    if (!holding || gun->hp<bend_hp) bend_damage=tick;
+    bend_seen=tick;
+    bend_hp=gun->hp;
+    const bool exposed=std::any_of(shots.begin(),shots.end(),[&](const Shot& s) {
+        const Vec d=s.pos-scout.pos;
+        return segment_distance(d,d+s.dir*3.6)<1.;
+    });
+    if (!exposed || scout.shielded) {
+        pin_tick=tick;
+        if (gap<1.15) bend_contact=tick;
+    }
+    return {gun,gun->pos};
+}
+
+}  // namespace zcy

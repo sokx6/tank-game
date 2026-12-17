@@ -46,6 +46,44 @@ class SideIntercepts(unittest.TestCase):
         self.assertGreater(new.tanks[1].hp, old.tanks[1].hp)
         self.assertGreater(new.tanks[1].x, 18)
 
+    def test_wire_runner_escapes_rounded_wall_tangent(self):
+        data = self.replay("e57a183d3f00905fcee24e3a808e679a-7")
+        old, new = (replay_segment(data, 1, v, 132) for v in ("v382", "v383"))
+        self.assertFalse(old.tanks[4].alive)
+        self.assertTrue(new.tanks[4].alive)
+        self.assertLess(new.tanks[4].x, 11)
+
+    def test_contested_runner_leaves_mortar_loaded_for_next_lock(self):
+        # THCV5R game 6, frame 166. Only the release timing is under
+        # test. Other inputs and incoming fire are intentionally omitted.
+        def simulate(version, reload_ticks):
+            arena = field(9)
+            arena.tick = 166
+            for tower, hp in zip(arena.towers, (177, 151)):
+                tower.hp, tower.shields_used = hp, 1
+            positions = [(22.125, 16.5, 330.26, 330.26, 150, 9),
+                         (28.406, 12.873, 225, 331.29, 36, reload_ticks),
+                         (25.564, 12.444, 93.72, 354.29, 55.5, 1),
+                         (29.165, 13.624, 32.69, 223.01, 126, 1),
+                         (33.5, 16, 180, 180, 0, 0),
+                         (14.5, 8.5, 182.55, 157.62, 100, 15)]
+            for tank, state in zip(arena.tanks, positions):
+                tank.x, tank.y, tank.h, tank.turret_heading, tank.hp, tank.reload = state
+                tank.skill_ready_at = tank.boost_ready_at = 400
+            arena.tanks[4].respawn = 225
+            if not (BUILD / f"{version}.exe").exists():
+                build(version)
+            with closing(ProcessPlayer(BUILD / f"{version}.exe", 0)) as player:
+                arena.step(player.decide(arena))
+                fired = arena.tanks[2].fired
+                while arena.tick < 198:
+                    arena.step(player.decide(arena))
+            return fired, arena.towers[1].hp
+
+        self.assertEqual(simulate("v382", 2), (True, 124))
+        self.assertEqual(simulate("v383", 2), (False, 92))
+        self.assertTrue(simulate("v383", 12)[0])
+
     def test_crossing_reaches_upper_runner_before_second_lock(self):
         data = self.replay("6d4c60a4f7de4b9c5f3ae2ae1287c8f8-2")
         old, new = (replay_segment(data, 1, v, 175) for v in ("v369", "v370"))
