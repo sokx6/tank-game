@@ -16,6 +16,10 @@ def targets():
     return {row["team_id"]: row for row in json.loads(TARGETS.read_bytes())["targets"]}
 
 
+def recorded_series():
+    return json.loads(PROGRESS.read_bytes())["series"] if PROGRESS.exists() else []
+
+
 def settled_result(detail, team, submission):
     match = detail["match"]
     side = "a" if match["team_a"] == team else "b" if match["team_b"] == team else None
@@ -91,10 +95,10 @@ def main():
             detail = get_json(session, "/api/team/semifinal/matches/" + args.match)
         print(json.dumps(record_result(detail, team, args.submission), ensure_ascii=False))
     else:
-        progress = json.loads(PROGRESS.read_bytes()) if PROGRESS.exists() else {"series": []}
+        history = recorded_series()
         registered = targets()
-        candidates = qualified_opponents(progress["series"]) & registered.keys()
-        defenses = qualified_opponents(progress["series"], defense=True) & registered.keys()
+        candidates = qualified_opponents(history) & registered.keys()
+        defenses = qualified_opponents(history, defense=True) & registered.keys()
         formal = {ident for ident, row in registered.items()
                   if any(key.startswith("e4-") for key in row["evidence"])}
         print(f"主动候选 {len(candidates)}/{len(registered)} 队达标，"
@@ -102,7 +106,7 @@ def main():
               f"补充对手 {len(candidates - formal)}/{len(registered)-len(formal)}。"
               f"V350 防守另有 {len(defenses)} 队达标。")
         for ident, row in registered.items():
-            series = [r for r in progress["series"] if r["opponent"] == ident]
+            series = [r for r in history if r["opponent"] == ident]
             print(ident, row["name"], "候选达标" if ident in candidates else
                   "仅防守达标" if ident in defenses else "待验证",
                   [(r["wins"], r["losses"], r["submission"]) for r in series])

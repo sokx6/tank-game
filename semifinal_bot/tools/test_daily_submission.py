@@ -18,7 +18,8 @@ class DailySubmissionTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.control = Path(self.temp.name)
-        for name, value in (("DAILY_CONTROL", self.control), ("time.sleep", Mock())):
+        for name, value in (("DAILY_CONTROL", self.control), ("time.sleep", Mock()),
+                            ("recorded_series", Mock(return_value=[]))):
             patcher = patch("site_ops." + name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -106,6 +107,20 @@ class DailySubmissionTests(unittest.TestCase):
             start_ranked(self.session, 1700, 34)
         self.session.post.assert_not_called()
         self.assertEqual(self.selected, DEFENSE_SUBMISSION)
+
+    def test_retest_priority_rechecked_before_activation_and_before_post(self):
+        for change in (0, 1):
+            with self.subTest(change=change):
+                self.events.clear()
+                self.boards = [snapshot(), snapshot()]
+                board = self.boards[change]
+                board["rows"].append({"team_id": 102, "rank": 1})
+                board["challenge"]["ready"].append(102)
+                with self.assertRaisesRegex(ChallengeBlocked, "102"):
+                    start_ranked(self.session, 1700, 34, retest_loss=True)
+                self.assertEqual(("PUT", 1700) in self.events, bool(change))
+                self.assertEqual(self.selected, DEFENSE_SUBMISSION)
+                self.session.post.assert_not_called()
 
     def test_http_rejection_restores_and_never_retries_post(self):
         self.session.post.side_effect = None

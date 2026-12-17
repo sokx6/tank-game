@@ -5,7 +5,8 @@ from unittest.mock import Mock, patch
 
 import requests
 
-from site_ops import BASE, STANDINGS, SUBMISSIONS, ChallengeBlocked, check_challenge, connect, start_ranked
+from site_ops import (BASE, STANDINGS, SUBMISSIONS, ChallengeBlocked, check_challenge,
+                      connect, ranked_retests, start_ranked)
 
 
 def snapshot(rank=5):
@@ -16,6 +17,35 @@ def snapshot(rank=5):
 
 
 class RankedGuardTests(unittest.TestCase):
+    def test_elo_priority_only_excludes_qualified_active_candidates(self):
+        board = snapshot(8)
+        board["rows"].extend({"team_id": team, "rank": rank} for team, rank in
+                             [(104, 3), (999, 1), (102, 2), (128, 4)])
+        board["challenge"]["ready"].extend([102, 104, 128, 999])
+        series = [{"opponent": 102, "submission": 1606, "passed": True},
+                  {"opponent": 104, "submission": 1700, "passed": True},
+                  {"opponent": 128, "submission": 1793, "passed": False}]
+        self.assertEqual([(row["team_id"], reason) for row, reason in
+                          ranked_retests(board, 80, series)], [(102, None), (128, None), (34, None)])
+
+    def test_highest_available_is_recomputed_after_lock_pair_quota_and_cooldown(self):
+        board = snapshot(5)
+        board["rows"].append({"team_id": 102, "rank": 1})
+        board["challenge"]["ready"].append(102)
+        for section, field, value in [("challenge", "locked", [102]),
+                                      ("quota", "pairs", {"102": 10}),
+                                      ("quota", "opponents", {"102": 40})]:
+            state = board["challenge"]
+            container = state if section == "challenge" else state["quota"]
+            with self.subTest(field=field), patch.dict(container, {field: value}):
+                blocked, available = ranked_retests(board, 80, [])
+                self.assertTrue(blocked[1])
+                self.assertEqual(available[0]["team_id"], 34)
+                self.assertIsNone(available[1])
+            first, reason = next(ranked_retests(board, 80, []))
+            self.assertEqual(first["team_id"], 102)
+            self.assertIsNone(reason)
+
     @patch("site_ops.Path.read_text", return_value="账号：sample\n密码：sample")
     @patch("site_ops.time.sleep")
     @patch("site_ops.requests.Session")
