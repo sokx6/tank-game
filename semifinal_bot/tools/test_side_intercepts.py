@@ -287,6 +287,51 @@ class SideIntercepts(unittest.TestCase):
         self.assertEqual(old.towers[1].hp, new.towers[1].hp)
         self.assertTrue(new.tanks[0].alive)
 
+    def test_roof_runner_clears_the_north_lane_and_takes_the_tower_shot(self):
+        for key in ("468325539cdad2de9f2336bfd2c103e7-7",
+                    "a6dcafb6022dd49afc86818a1ccc21a8-2"):
+            with self.subTest(game=key):
+                data = self.replay(key)
+                old, new = (replay_segment(data, 0, v, 227) for v in ("v395", "v396"))
+                self.assertLessEqual(new.towers[1].hp, 75)
+                self.assertLessEqual(new.towers[1].hp, old.towers[1].hp)
+
+    def test_roof_mortar_turns_behind_the_wall_without_delaying_fire(self):
+        data = self.replay("c3a1344d367e177a577528bb267d75bb-9")
+        old, before = branch_mortar(data, 1, "v395", 151, 220)
+        new, after = branch_mortar(data, 1, "v396", 151, 220)
+        self.assertLess(old.tanks[5].y, 11)
+        self.assertGreater(new.tanks[5].y, 12)
+        self.assertLess(new.tanks[5].x, 9)
+        self.assertEqual(before, after)
+        self.assertEqual(old.towers[0].hp, new.towers[0].hp)
+
+    def test_red_grass_mortar_passes_an_assault_at_the_divider(self):
+        data = self.replay("64a2500dd07ee7088c888be20e4201b3-4")
+        old, _ = branch_mortar(data, 0, "v395", 57, 126)
+        new, _ = branch_mortar(data, 0, "v396", 57, 126)
+        self.assertGreater(old.towers[1].hp, 225)
+        self.assertEqual(new.towers[1].hp, 225)
+        self.assertGreaterEqual(new.tanks[2].hp, old.tanks[2].hp)
+
+    def test_blue_grass_scout_covers_a_fast_burst_while_mortar_passes_above(self):
+        for game in ("5d7964d1730e17e1e82279c9703c51c2-6",
+                     "fc7eafe6b8a07915db15fbd2dcffa410-4"):
+            with self.subTest(game=game):
+                data = self.replay(game)
+                early = replay_segment(data, 1, "v396", 70)
+                self.assertEqual(early.towers[1].hp, 300)
+                self.assertEqual(early.tanks[5].hp, 100)
+                self.assertLess(early.tanks[5].y, 8.)
+                old, new = (replay_segment(data, 1, v, 150) for v in ("v395", "v396"))
+                self.assertGreater(new.tanks[5].hp, old.tanks[5].hp)
+                self.assertGreater(old.towers[0].hp, 225)
+                self.assertEqual(new.towers[0].hp, 225)
+
+    def test_blue_grass_keeps_fast_tower_route_against_delayed_crossing(self):
+        data = self.replay("468325539cdad2de9f2336bfd2c103e7-6")
+        self.assertEqual(replay_segment(data, 1, "v396", 211).towers[0].hp, 75)
+
     def test_blue_grass_runner_clears_the_corner_before_the_screen(self):
         for game in ("d25420f3ffdb3f5ba6aba1bc6ddfe30c-4",
                      "468325539cdad2de9f2336bfd2c103e7-6"):
