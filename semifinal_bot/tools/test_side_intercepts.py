@@ -38,6 +38,62 @@ class SideIntercepts(unittest.TestCase):
         self.assertEqual(new.towers[1].hp, old.towers[1].hp)
         self.assertEqual(new.towers[1].hp, 268)
 
+    def test_gate_runner_crosses_open_slot_below_shield_duel(self):
+        data = self.replay("b6bc88fb5935536846a8471637afa54a-2")
+        old, new = (replay_segment(data, 0, v, 96) for v in ("v385", "v386"))
+        self.assertLess(old.tanks[1].x, 17)
+        self.assertGreater(new.tanks[1].x, 21)
+        self.assertGreaterEqual(new.tanks[1].hp, old.tanks[1].hp)
+
+    def test_station_runner_clears_lower_scout_and_starts_second_phase(self):
+        data = self.replay("b6bc88fb5935536846a8471637afa54a-3")
+        old, new = (replay_segment(data, 1, v, 128) for v in ("v385", "v386"))
+        self.assertGreater(new.tanks[4].hp, old.tanks[4].hp)
+        self.assertGreater(old.towers[0].hp, 225)
+        self.assertEqual(new.towers[0].hp, 225)
+
+    def test_moon_scout_splits_from_blocked_runner(self):
+        data = self.replay("b6bc88fb5935536846a8471637afa54a-9")
+        old, new = (replay_segment(data, 1, v, 222) for v in ("v385", "v386"))
+        self.assertGreater(old.towers[0].hp, 225)
+        self.assertLess(new.towers[0].hp, 200)
+        self.assertGreaterEqual(new.towers[1].hp, old.towers[1].hp)
+
+    def test_wire_advances_the_next_reload_under_second_shield(self):
+        frames = frames_of(self.replay("fc7eafe6b8a07915db15fbd2dcffa410-5"))
+
+        def replay_volley(version):
+            arena = field(6)
+            arena.tick = 228
+            for tower, state in zip(arena.towers, frames[228]["towers"]):
+                tower.hp = state["hp"]
+                tower.shields_used = 3 - state["locks"]
+                tower.shield_until = 228 + state["shield_ticks"]
+            # Last shots before the second shield were at 226 and 213
+            # for our live units. Keep skills off for both variants.
+            delays = (13, 0, 20, 0, 0, 15)
+            for tank, row, delay in zip(arena.tanks, frames[228]["tanks"], delays):
+                tank.x, tank.y, tank.hp = row["x"], row["y"], row["hp"]
+                tank.h, tank.turret_heading = row["heading"], row["turret_heading"]
+                tank.reload = delay
+                tank.boost_ready_at = tank.skill_ready_at = 399
+                if not tank.hp:
+                    tank.respawn = 271
+            if not (BUILD / f"{version}.exe").exists():
+                build(version)
+            releases = []
+            with closing(ProcessPlayer(BUILD / f"{version}.exe", 0)) as player:
+                while arena.tick < 361 and not arena.result:
+                    actions = player.decide(arena)
+                    actions.update(recorded_driver(arena, frames, 1))
+                    arena.step(actions)
+                    if arena.tanks[2].fired:
+                        releases.append(arena.tick)
+            return releases, arena.towers[1].hp
+
+        self.assertEqual(replay_volley("v385"), ([253, 288, 323, 358], 13))
+        self.assertEqual(replay_volley("v386"), ([249, 284, 319, 354], 0))
+
     def test_roof_heavy_crosses_inside_when_lower_lane_has_only_a_mortar(self):
         data = self.replay("214d5e8f9e552560a2b5bdd611d4ed45-5")
         old, new = (replay_segment(data, 1, v, 120) for v in ("v384", "v385"))
