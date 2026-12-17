@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import requests
@@ -17,6 +19,8 @@ SUBMISSIONS = "/api/team/semifinal/submissions"
 PRACTICE = "/api/team/semifinal/pvp-practice"
 STANDINGS = "/api/team/semifinal/elo?estimates=true"
 RANKED_TARGET = 5
+DEFENSE_SUBMISSION = 1606
+DAILY_CONTROL = ROOT / ".local/semifinal/daily-submission"
 
 
 class ChallengeBlocked(ValueError):
@@ -51,16 +55,131 @@ def check_challenge(board, team, defender, *, goal_rank=RANKED_TARGET):
     return own, rival
 
 
+def daily_submission(rows):
+    active = [row["id"] for row in rows if row.get("practice_activated_at")]
+    if len(active) != 1:
+        raise ValueError("官网日常出战提交数量异常")
+    return active[0]
+
+
+def set_daily_submission(session, submission):
+    """Retry only the idempotent selection PUT, verifying even a lost reply."""
+    error = None
+    for delay in (0, 1, 3):
+        if delay:
+            time.sleep(delay)
+        try:
+            response = session.put(BASE + SUBMISSIONS + "/practice-active",
+                                   json={"submission_id": submission}, timeout=20)
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            error = exc
+        try:
+            if daily_submission(get_json(session, SUBMISSIONS)["rows"]) == submission:
+                return
+        except requests.RequestException as exc:
+            error = exc
+    raise RuntimeError(f"无法确认日常出战已恢复或切换为 {submission}") from error
+
+
+@contextmanager
+def daily_operation():
+    """Serialize temporary activation across local challenge entry points."""
+    DAILY_CONTROL.mkdir(parents=True, exist_ok=True)
+    with (DAILY_CONTROL / "lock").open("a+b") as lock:
+        lock.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def save_daily_operation(state):
+    path = DAILY_CONTROL / "last.json"
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.replace(path)
+
+
+def recover_daily_operation(session):
+    """Finish an interrupted restore before overwriting its challenge receipt.
+
+    The caller holds daily_operation(). Recovery never sends a challenge.
+    """
+    path = DAILY_CONTROL / "last.json"
+    if not path.exists():
+        return
+    state = json.loads(path.read_bytes())
+    if not state.get("restored"):
+        set_daily_submission(session, DEFENSE_SUBMISSION)
+        state.update(restored=True, restored_at=time.time(), recovered=True)
+        save_daily_operation(state)
+        print(f"上次临时切换已恢复 V350 / {DEFENSE_SUBMISSION}，未重发挑战。", flush=True)
+
+
+def restore_defense(session):
+    """Recover after an interrupted process without issuing a challenge."""
+    with daily_operation():
+        set_daily_submission(session, DEFENSE_SUBMISSION)
+        path = DAILY_CONTROL / "last.json"
+        if path.exists():
+            state = json.loads(path.read_bytes())
+            state.update(restored=True, restored_at=time.time())
+            save_daily_operation(state)
+
+
 def start_ranked(session, submission, defender, *, goal_rank=RANKED_TARGET):
-    """Always fetch fresh standings last. A previously selected opponent may now be sixth."""
-    team = get_json(session, "/api/me")["user"]["id"]
-    rows = get_json(session, SUBMISSIONS)["rows"]
-    active = [r["id"] for r in rows if r.get("practice_activated_at")]
-    if active != [submission]:
-        raise ChallengeBlocked("指定版本与官网当前日常出战提交不一致")
-    own, rival = check_challenge(get_json(session, STANDINGS), team, defender, goal_rank=goal_rank)
-    response = session.post(BASE + "/api/team/rehearsal/challenges", json={"defender": defender}, timeout=30)
-    return response, own, rival
+    """Temporarily select a candidate, enqueue ONCE, then restore V350.
+
+    The platform freezes both submissions when it accepts the queue entry.
+    A timeout may still have queued a BO11. Never retry the challenge POST.
+    """
+    with daily_operation():
+        recover_daily_operation(session)
+        team = get_json(session, "/api/me")["user"]["id"]
+        rows = get_json(session, SUBMISSIONS)["rows"]
+        ids = {row["id"] for row in rows}
+        if submission not in ids or DEFENSE_SUBMISSION not in ids:
+            raise ChallengeBlocked("候选或 V350 防守提交不在本队提交列表中")
+        state = dict(candidate=submission, defender=defender, defense=DEFENSE_SUBMISSION,
+                     started_at=time.time(), phase="checking", restored=False)
+        save_daily_operation(state)
+        try:
+            # Reject busy/cooling targets before opening the temporary window.
+            check_challenge(get_json(session, STANDINGS), team, defender, goal_rank=goal_rank)
+            state["phase"] = "activating"
+            save_daily_operation(state)
+            set_daily_submission(session, submission)
+            # Recheck immediately before POST. Eligibility may have changed.
+            own, rival = check_challenge(get_json(session, STANDINGS), team, defender, goal_rank=goal_rank)
+            state["phase"] = "sending"
+            save_daily_operation(state)
+            response = session.post(BASE + "/api/team/rehearsal/challenges",
+                                    json={"defender": defender}, timeout=30)
+            state.update(phase="queued" if response.ok else "rejected", http_status=response.status_code)
+            if response.ok:
+                # Malformed JSON must not prevent the finally block restoring V350.
+                state["reply"] = response.json()
+            save_daily_operation(state)
+            return response, own, rival
+        finally:
+            # Runs on HTTP errors, timeouts, Ctrl+C, and successful queueing.
+            # A hard kill cannot execute finally. last.json and restore-defense
+            # retain a recovery path, without ever repeating a challenge POST.
+            if state["phase"] == "sending":
+                state["phase"] = "unconfirmed"
+            try:
+                set_daily_submission(session, DEFENSE_SUBMISSION)
+            except BaseException:
+                state["restored"] = False
+                save_daily_operation(state)
+                raise
+            state.update(restored=True, restored_at=time.time())
+            save_daily_operation(state)
+            print(f"日常出战已核验恢复 V350 / {DEFENSE_SUBMISSION}，正式测评版本未改动。", flush=True)
 
 
 def connect() -> requests.Session:
@@ -117,7 +236,8 @@ def main() -> None:
     pve = commands.add_parser("pve", help="创建单局官方人机房，进房后由房主开始")
     pve.add_argument("submission", type=int)
     pve.add_argument("map", type=int, choices=range(10))
-    ranked = commands.add_parser("challenge", help="用指定日常出战提交向当前前五发起一场积分挑战")
+    commands.add_parser("restore-defense", help="恢复 V350 日常应战，不重复发起挑战")
+    ranked = commands.add_parser("challenge", help="临时切换候选发起一组挑战，入队后自动恢复 V350")
     ranked.add_argument("submission", type=int)
     ranked.add_argument("opponent", type=int)
     ranked.add_argument("--goal-rank", type=int, default=RANKED_TARGET, choices=range(1, RANKED_TARGET + 1))
@@ -150,6 +270,10 @@ def main() -> None:
 
     args = parser.parse_args()
     session = connect()
+    if args.action == "restore-defense":
+        restore_defense(session)
+        print(f"日常出战已核验恢复 V350 / {DEFENSE_SUBMISSION}")
+        return
     if args.action == "status":
         for path in (SUBMISSIONS, PRACTICE, PRACTICE + "/notifications"):
             data = request(session, "GET", path).json()

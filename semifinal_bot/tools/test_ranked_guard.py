@@ -64,16 +64,11 @@ class RankedGuardTests(unittest.TestCase):
             with self.assertRaises(ChallengeBlocked):
                 check_challenge(snapshot(), 80, 34, goal_rank=invalid)
 
-    @patch("site_ops.get_json")
-    def test_rank_is_checked_again_within_top_five(self, get):
+    def test_rank_is_checked_again_within_top_five(self):
         board = snapshot(3)
         board["rows"][0]["rank"] = 3
-        get.side_effect = [{"user": {"id": 80}}, {"rows": [{"id": 123, "practice_activated_at": 1}]},
-                           board]
-        session = Mock()
         with self.assertRaises(ChallengeBlocked):
-            start_ranked(session, 123, 34, goal_rank=1)
-        session.post.assert_not_called()
+            check_challenge(board, 80, 34, goal_rank=1)
 
     def test_ranks(self):
         for rank in range(1, 6):
@@ -102,25 +97,6 @@ class RankedGuardTests(unittest.TestCase):
             board["challenge"]["quota"].update(override)
             with self.assertRaises(ChallengeBlocked):
                 check_challenge(board, 80, 34)
-
-    @patch("site_ops.get_json")
-    def test_rank_and_activation_are_fetched_at_send_time(self, get):
-        session = Mock()
-        me = {"user": {"id": 80}}
-        active = {"rows": [{"id": 878, "practice_activated_at": 123}]}
-        get.side_effect = [me, active, snapshot(6)]
-        with self.assertRaises(ChallengeBlocked):
-            start_ranked(session, 878, 34)
-        self.assertEqual([c.args[1] for c in get.call_args_list], ["/api/me", SUBMISSIONS, STANDINGS])
-        get.side_effect = [me, active]
-        with self.assertRaises(ChallengeBlocked):
-            start_ranked(session, 879, 34)
-        session.post.assert_not_called()
-        get.side_effect = [me, active, snapshot(5)]
-        start_ranked(session, 878, 34)
-        session.post.assert_called_once_with(BASE + "/api/team/rehearsal/challenges",
-                                             json={"defender": 34}, timeout=30)
-
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

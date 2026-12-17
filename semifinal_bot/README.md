@@ -55,7 +55,7 @@ python -X utf8 semifinal_bot/tools/test_daily_replays.py -v
 
 在仓库根目录执行，环境需提供 `g++` 和 Python。生成文件保存在 `.local/semifinal/build/`。
 
-查看当前日常出战提交可用 `site_ops.py status`。积分房排队期间切换版本，上一个已排队的系列仍可能使用原提交。赛果与版本对应关系见[线上验证记录](复赛策略与验证记录.md)。
+查看当前日常出战提交可用 `site_ops.py status`。官网在榜单挑战入队时锁定双方版本，之后切换日常出战不会改变该系列。赛果与版本对应关系见[线上验证记录](复赛策略与验证记录.md)。
 
 ```powershell
 python semifinal_bot/tools/build.py v20
@@ -63,7 +63,9 @@ python semifinal_bot/tools/build.py v20
 
 压缩包为 `.local/semifinal/build/semifinal-v20.zip`。每个版本通过根目录下的 `submission.json` 指定 C++ 入口。省略版本参数时构建编号最新的版本。
 
-V99 起，策略按职责拆分。`types.hpp` 和 `bot.hpp` 保存公共类型、Bot 接口及状态，`world.cpp` 读取地图与观测，`combat.cpp` 负责交火与协同，`navigation.cpp` 负责路线与攻塔站位，`movement.cpp` 负责移动和闪避，`actions.cpp` 负责动作调度。路线与站位数据放在 `data/` 中，`main.cpp` 负责启动策略进程。生成路线和站位的脚本可直接更新 `data/` 内的文件，逐组迭代脚本同时兼容旧版平铺目录。`submission.json` 的 `sources` 须列出每个额外编译单元，构建工具会将它们一起编译和打包。
+V99 曾采用下面的多编译单元结构。当前 V350 的 `main.cpp` 是唯一编译入口，`bot.hpp` 包含 Bot 状态和调度，其他 `.hpp` 按走位、交火和拆塔协同等职责拆分，路线与站位数据仍在 `data/` 中。修改当前版本时先查看本版 `submission.json`，再定位相应模块。
+
+以下目录图和 `.cpp` 分工说明适用于 V99。`world.cpp` 读取地图与观测，`combat.cpp` 负责交火与协同，`navigation.cpp` 负责路线与攻塔站位，`movement.cpp` 负责移动和闪避，`actions.cpp` 负责动作调度。`submission.json` 的 `sources` 须列出每个额外编译单元，构建工具会将它们一起编译和打包。
 
 ```text
 v99/
@@ -103,7 +105,26 @@ python -X utf8 semifinal_bot/tools/site_ops.py practice <提交编号>
 python -X utf8 semifinal_bot/tools/site_ops.py official <提交编号>
 ```
 
-`practice` 设置日常出战版本，`official` 由队长提交正式测评版本。两者独立，正式测评按官网赛程锁版。
+`practice` 设置日常出战版本，`official` 由队长提交正式测评版本。两者独立，正式测评按官网赛程锁版。当前被动应战固定为 V350／1606。上传候选不会自动激活，主动挑战使用下节命令临时切换，保持正式测评选择不变。
+
+### 主动挑战后恢复 V350
+
+`challenge` 先查名次、额度、锁定与冷却，再临时选择候选。官网接受入队后立即恢复并查询确认 V350／1606，无须等 BO11 结束。入队被拒、网络超时和 Ctrl+C 也会执行恢复。挑战 POST 只发送一次，超时后先查询官网，避免重复消耗额度。
+
+本队已在前五，继续向前验证可用 `--goal-rank 1`。对手仍须在前五且高于本队，参数中的提交编号是候选编号。
+
+```powershell
+uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/site_ops.py challenge <候选提交编号> <对手队伍编号> --goal-rank 1
+uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/site_ops.py status
+```
+
+切换过程和服务器回执保存在 `.local/semifinal/daily-submission/last.json`。本机多个挑战入口通过文件锁串行操作。恢复 PUT 可以重试，并用官网查询确认结果。强杀进程、断电或持续断网时无法保证立即恢复，下次挑战启动会先恢复上次未完成的切换。也可单独执行恢复命令，它不会发起或重复挑战。
+
+```powershell
+uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/site_ops.py restore-defense
+```
+
+这些操作不更换正式测评版本。Git 仅本地 commit，暂不 push。脚本测试使用模拟请求，测试不会消耗线上额度。
 
 ```powershell
 python -X utf8 semifinal_bot/tools/site_ops.py self-play <提交编号1> <提交编号2>
@@ -121,7 +142,7 @@ python -X utf8 semifinal_bot/tools/site_ops.py cancel <请求编号>
 ```powershell
 python -X utf8 semifinal_bot/tools/site_ops.py pve <提交编号> <地图编号>
 python -X utf8 semifinal_bot/tools/site_ops.py rankings
-python -X utf8 semifinal_bot/tools/site_ops.py challenge <本队日常出战提交编号> <对手队伍编号>
+python -X utf8 semifinal_bot/tools/site_ops.py challenge <候选提交编号> <对手队伍编号>
 python -X utf8 semifinal_bot/tools/review_ranked.py <已结算的房间码或32位比赛ID>
 python -X utf8 semifinal_bot/tools/tower_timeline.py <回放链接中的32位比赛ID> 1 2
 python -X utf8 semifinal_bot/tools/compare_replay_opening.py <比赛ID> v16 v20 --games 1 3 6
@@ -131,7 +152,7 @@ python -X utf8 semifinal_bot/tools/compare_replay_opening.py <比赛ID> v16 v20 
 
 逐组复盘工具可在房间码后指定小局号，如 `review_ranked.py CXR8QR 1 5`。输出按当局红蓝方列出首次伤塔、三次锁血和各车型的首次朝塔开火帧。10 帧等于 1 秒。朝塔开火按实际开火事件、射程和炮口朝向估算。近距离掉血统计的是 4 格内有敌车时的血量损失。逐帧回放暂不可读时工具会重试，将仍缺少的局号和错误保留在结果中。
 
-V47 起可以从一组已知房间启动逐组迭代。在仓库根目录执行以下命令，两个占位符分别替换为房间码和实际日常出战提交。恢复已有运行时可以省略参数。
+V47 起保留了从已知房间启动的历史逐组迭代工具。当前要求每组由助手亲自复盘，不运行无人值守的连续挑战。以下命令仅供维护参考，提交参数指候选提交。历史工具的上传步骤也已改为保留 V350 日常防守，挑战统一调用临时切换流程，归档只做本地 commit。
 
 ```powershell
 python -u -X utf8 semifinal_bot/tools/iterate_ranked.py --after <房间码> --submission <当前提交编号>

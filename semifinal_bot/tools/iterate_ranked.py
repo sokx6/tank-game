@@ -17,7 +17,7 @@ from export_assault_routes import export as export_routes
 from export_volley_stations import export as export_stations
 from review_ranked import CACHE, review
 from site_ops import ChallengeBlocked, start_ranked, top_five_target
-from site_ops import BASE, STANDINGS, SUBMISSIONS, connect, get_json
+from site_ops import BASE, DEFENSE_SUBMISSION, STANDINGS, SUBMISSIONS, connect, get_json
 from versioning import changed_sources, copy_version, strategy_data_file
 
 
@@ -117,8 +117,7 @@ def archive_winner(state, match, history):
     if git("log", "-1", "--format=%s", "--", path) != subject:
         return
     revision = git("log", "-1", "--format=%H", "--", path)
-    git("push", "origin", revision + ":refs/heads/main")
-    event("pushed", version=state["version"], commit=revision[:10], room=match["room"])
+    event("committed_locally", version=state["version"], commit=revision[:10], room=match["room"])
 
 
 def prepare(state, match, session):
@@ -185,7 +184,7 @@ def publish(state, session):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     rows = get_json(session, SUBMISSIONS)["rows"]
     row = next((r for r in rows if r["sha256"] == digest), None)
-    if active(rows)["id"] not in {state["submission"], row["id"] if row else None}:
+    if active(rows)["id"] != DEFENSE_SUBMISSION:
         raise ValueError("官网日常出战版已由其他操作者切换")
     if row is None:
         with archive.open("rb") as f:
@@ -197,23 +196,21 @@ def publish(state, session):
         row = next(r for r in get_json(session, SUBMISSIONS)["rows"] if r["id"] == ident)
     if row["sha256"] != digest or row["entrypoint"] != version + "/main.cpp":
         raise ValueError("官网归档和本地提交包不匹配")
-    response = session.put(BASE + SUBMISSIONS + "/practice-active", json={"submission_id": row["id"]}, timeout=30)
-    response.raise_for_status()
-    if active(get_json(session, SUBMISSIONS)["rows"])["id"] != row["id"]:
-        raise ValueError("日常版本激活未得到确认")
+    if active(get_json(session, SUBMISSIONS)["rows"])["id"] != DEFENSE_SUBMISSION:
+        raise ValueError("V350 日常防守版本已被更改")
     state.update(phase="ready", version=version, submission=row["id"], room=None,
                  reviewed_until=state.get("reviewed_until", 0))
     del state["candidate"]
     state.pop("strategy_base", None)
     save(LOCAL / "state.json", state)
-    event("activated", version=version, submission=row["id"], sha256=digest)
+    event("candidate_uploaded", version=version, submission=row["id"], sha256=digest, daily=DEFENSE_SUBMISSION)
 
 
 def step(session, state):
     if state["phase"] == "publish":
         publish(state, session)
         return 0
-    if active(get_json(session, SUBMISSIONS)["rows"])["id"] != state["submission"]:
+    if active(get_json(session, SUBMISSIONS)["rows"])["id"] != DEFENSE_SUBMISSION:
         raise ValueError("日常出战已经切换，停止本轮自动发起")
     board = get_json(session, STANDINGS)
     own = next(row for row in board["rows"] if row["team_id"] == state["team"])
@@ -298,9 +295,10 @@ def main():
                     session = connect()
                 if not started:
                     if state is None:
-                        row = active(get_json(session, SUBMISSIONS)["rows"])
-                        if args.submission != row["id"]:
-                            parser.error("指定的提交与官网当前日常出战提交不符")
+                        rows = get_json(session, SUBMISSIONS)["rows"]
+                        if active(rows)["id"] != DEFENSE_SUBMISSION:
+                            parser.error("V350 必须保持为日常防守提交")
+                        row = next(r for r in rows if r["id"] == args.submission)
                         state = {"phase": "ready", "team": get_json(session, "/api/me")["user"]["id"],
                                  "version": row["entrypoint"].split("/")[0], "submission": row["id"],
                                  "room": args.after, "reviewed_until": 0}

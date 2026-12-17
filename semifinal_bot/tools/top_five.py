@@ -17,7 +17,7 @@ from build import BUILD, ROOT as BOT, build
 from learn_openings import book, export, observed_outcomes, revise
 from review_ranked import CACHE, review
 from series_report import OUTPUT, show
-from site_ops import (BASE, RANKED_TARGET, STANDINGS, SUBMISSIONS, ChallengeBlocked, check_challenge,
+from site_ops import (BASE, DEFENSE_SUBMISSION, RANKED_TARGET, STANDINGS, SUBMISSIONS, ChallengeBlocked, check_challenge,
                       connect, get_json, start_ranked, top_five_target)
 from versioning import copy_version
 
@@ -256,7 +256,7 @@ def publish(session, st, *, playing=None):
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     active, rows = activated(session, st["official"])
     entry = next((row for row in rows if row["sha256"] == digest), None)
-    if active["id"] != st["submission"] and active != entry:
+    if active["id"] != DEFENSE_SUBMISSION:
         raise RuntimeError("Daily version changed externally")
     if entry is None:
         with archive.open("rb") as file:
@@ -269,26 +269,12 @@ def publish(session, st, *, playing=None):
         entry = next(r for r in rows if r["id"] == result.json()["id"])
     if entry["sha256"] != digest or entry["entrypoint"] != name + "/main.cpp":
         raise RuntimeError("Submission digest or entrypoint mismatch")
-    if active["id"] != entry["id"]:
-        if active["id"] != st["submission"]:
-            raise RuntimeError("Daily version changed externally")
-        current = get_json(session, STANDINGS)["challenge"]["current"]
-        if (CONTROL / "stop").exists():
-            return False
-        if playing is None:
-            if current:
-                return False
-        elif (not current or current.get("code") != playing or current.get("status") != "playing"
-              or playing != st.get("incoming") or playing not in st.get("locked_versions", {})):
-            return False
-        result = session.put(BASE + SUBMISSIONS + "/practice-active",
-                             json={"submission_id": entry["id"]}, timeout=30)
-        result.raise_for_status()
     actual, _ = activated(session, st["official"])
-    if actual["id"] != entry["id"] or actual["sha256"] != digest:
-        raise RuntimeError("Daily activation not confirmed")
+    if actual["id"] != DEFENSE_SUBMISSION:
+        raise RuntimeError("V350 daily defense changed externally")
     st.update(version=name, submission=entry["id"], candidate=None)
-    log("activated", version=name, submission=entry["id"], sha256=digest, official=st["official"])
+    log("candidate_uploaded", version=name, submission=entry["id"], sha256=digest, official=st["official"],
+        daily=DEFENSE_SUBMISSION)
     return True
 
 
@@ -317,13 +303,13 @@ def step(session, st):
         locked = st.setdefault("locked_versions", {})
         for m in finished:
             if m["finished_at"] > st["reviewed"]:
-                locked.setdefault(m["room"], dict(version=st["version"], submission=st["submission"]))
+                locked.setdefault(m["room"], dict(version="v350", submission=DEFENSE_SUBMISSION))
         current = state["current"]
         if current:
             if current.get("status") != "playing":
                 return 15
             st["incoming"] = code = current["code"]
-            locked.setdefault(code, dict(version=st["version"], submission=st["submission"]))
+            locked.setdefault(code, dict(version="v350", submission=DEFENSE_SUBMISSION))
             save(CONTROL / "state.json", st)
             return 0 if publish(session, st, playing=code) else 15
         save(CONTROL / "state.json", st)
@@ -342,7 +328,7 @@ def step(session, st):
             # cannot keep the old build for the entire evening.
             if own["rank"] > goal and st.get("candidate") and current.get("status") == "playing":
                 versions = st.setdefault("locked_versions", {})
-                versions.setdefault(code, dict(version=st["version"], submission=st["submission"]))
+                versions.setdefault(code, dict(version="v350", submission=DEFENSE_SUBMISSION))
                 save(CONTROL / "state.json", st)
                 publish(session, st, playing=code)
         return 30
@@ -386,7 +372,7 @@ def step(session, st):
         return 0 if publish(session, st) else 15
     if st.get("across_reset") and q["resets_at"] > st["reset"] and st["count"] < st["max_new"]:
         daily, _ = activated(session, st["official"])
-        if daily["id"] != st["submission"]:
+        if daily["id"] != DEFENSE_SUBMISSION:
             raise RuntimeError("Daily version was changed externally")
         st["reset"] = q["resets_at"]
         log("new_quota", used=q["used"], rank=own["rank"], submission=st["submission"])
@@ -399,7 +385,7 @@ def step(session, st):
     if not eligible:
         return 45
     daily, _ = activated(session, st["official"])
-    if daily["id"] != st["submission"]:
+    if daily["id"] != DEFENSE_SUBMISSION:
         raise RuntimeError("Daily version was changed externally")
     if (CONTROL / "stop").exists():
         return None
@@ -452,20 +438,21 @@ def main():
             team = get_json(session, "/api/me")["user"]["id"]
             rows = get_json(session, SUBMISSIONS)["rows"]
             daily, = [r for r in rows if r["practice_activated_at"]]
-            if daily["id"] != args.submission:
-                raise ValueError("Daily submission mismatch")
-            version = daily["entrypoint"].split("/")[0]
+            if daily["id"] != DEFENSE_SUBMISSION:
+                raise ValueError("V350 must remain the daily defense submission")
+            candidate, = [r for r in rows if r["id"] == args.submission]
+            version = candidate["entrypoint"].split("/")[0]
             if not re.fullmatch(r"v\d+", version) or not (OUTPUT / f"{version}-lanes.json").is_file():
                 raise ValueError("No saved opening choices for this version")
             local = BUILD / f"semifinal-{version}.zip"
-            if hashlib.sha256(local.read_bytes()).hexdigest() != daily["sha256"]:
+            if hashlib.sha256(local.read_bytes()).hexdigest() != candidate["sha256"]:
                 raise ValueError("Local package differs from daily submission")
             board = get_json(session, STANDINGS)
             current = board["challenge"]["current"]
             last = next(m for m in get_json(session, MATCHES)["rows"] if m.get("kind") == "ranked")
             if args.after != (current["code"] if current else last["room"]):
                 raise ValueError("Start only at the latest ranked series")
-            st = dict(room=args.after, team=team, version=version, submission=daily["id"], reviewed=0,
+            st = dict(room=args.after, team=team, version=version, submission=candidate["id"], reviewed=0,
                       official=[r["id"] for r in rows if r["activated_at"]], max_new=args.max_new or 0,
                       count=0, reset=board["challenge"]["quota"]["resets_at"])
         if args.goal_rank is not None:
