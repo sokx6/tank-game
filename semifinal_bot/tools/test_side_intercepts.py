@@ -70,6 +70,15 @@ class SideIntercepts(unittest.TestCase):
         self.assertGreater(old.towers[0].hp, 225)
         self.assertTrue(new.tanks[5].alive)
 
+    def test_grove_counter_rotates_when_enemy_column_hunts_runner(self):
+        data = self.replay("8f1adde4ec8a1c5f5c2652cee7cc95bc-8")
+        old, new = (replay_segment(data, 0, v, 155) for v in ("v379", "v380"))
+        self.assertTrue(old.tanks[4].alive)
+        self.assertFalse(new.tanks[4].alive)
+        self.assertTrue(new.tanks[1].alive)
+        self.assertGreater(new.towers[0].hp, old.towers[0].hp)
+        self.assertLessEqual(new.towers[1].hp, 225)
+
 
 if __name__ == "__main__":
     unittest.main()
