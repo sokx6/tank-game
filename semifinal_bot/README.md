@@ -4,6 +4,8 @@
 
 各版的线上验收、候选选择及正式测评安排见[复赛策略与验证记录](复赛策略与验证记录.md)。
 
+当前源码结构见[代码结构](代码结构.md)。V355 是从 V354 拆分的结构重构版，`bot.hpp` 从 4171 行缩为 479 行，按核心调度、交火、移动、拆塔和协同分类保存实现。战术行为保持不变，尚未上传官网。日常被动应战继续固定为 V350／1606。
+
 第 4 轮的全部 100 个小局败局及逐局回放入口见[正式测评败局复盘](第4轮正式测评败局复盘.md)。覆盖 26 个对手，包括赢下系列中的小局失利。事件时间线和关键帧分析与完整视频播放分开记录。
 
 ## 目录
@@ -65,27 +67,26 @@ python semifinal_bot/tools/build.py v20
 
 压缩包为 `.local/semifinal/build/semifinal-v20.zip`。每个版本通过根目录下的 `submission.json` 指定 C++ 入口。省略版本参数时构建编号最新的版本。
 
-V99 曾采用下面的多编译单元结构。V350 至 V354 的 `main.cpp` 是唯一编译入口，`bot.hpp` 包含 Bot 状态和调度，其他 `.hpp` 按走位、交火和拆塔协同等职责拆分，路线与站位数据仍在 `data/` 中。修改当前版本时先查看本版 `submission.json`，再定位相应模块。日常防守保留 V350／1606，V354／1635 是最新候选，在装填期间预瞄、贴身双发与侦察接续拆塔之上，修正草丛隐藏接触的瞄准方向并模拟短程脱困。V352 对 Charles_mini、V353 对队伍 78 均为 4 比 6。各版实际出战和验证局限见[日常前五挑战](日常前五挑战.md)。
-
-以下目录图和 `.cpp` 分工说明适用于 V99。`world.cpp` 读取地图与观测，`combat.cpp` 负责交火与协同，`navigation.cpp` 负责路线与攻塔站位，`movement.cpp` 负责移动和闪避，`actions.cpp` 负责动作调度。`submission.json` 的 `sources` 须列出每个额外编译单元，构建工具会将它们一起编译和打包。
+V355 保持 `main.cpp` 为唯一编译入口，`strategy.hpp` 汇集实现，`bot.hpp` 只保留状态和方法声明。各实现头文件自行包含 `bot.hpp` 并声明 `zcy` 命名空间，修改时直接定位对应职责目录。更早版本保持原样，便于复盘和比较。
 
 ```text
-v99/
+v355/
 ├── main.cpp          进程入口
-├── types.hpp         观测、几何和战斗数据类型
+├── strategy.hpp      实现头文件汇集
+├── types.hpp         JSON 工具、几何和战斗数据类型
 ├── bot.hpp           Bot 状态和方法声明
-├── world.cpp         地图与逐帧观测
-├── combat.cpp        瞄准、交火和队友协同
-├── navigation.cpp    路线、开局和攻塔站位
-├── movement.cpp      驾驶、避弹和脱困
-├── actions.cpp       动作选择与输出
+├── core/             观测、几何和决策调度
+├── combat/           敌车瞄准、威胁和开火
+├── navigation/       寻路、驾驶、避弹和脱困
+├── siege/            拆塔站位、锁血阶段和齐射
+├── coordination/     侦察牵制、协同和回防
 ├── data/             路线及站位表
-└── submission.json   入口与编译单元清单
+└── submission.json   唯一编译入口清单
 ```
 
-部分 `data/` 表由对应的 `tools/export_*.py` 脚本从回放生成。修改决策逻辑时应在对应 `.cpp` 中处理，重新生成表时保留它们在 `data/` 内的路径。数据头文件由使用它们的编译单元在 `zcy` 命名空间内包含。
+部分 `data/` 表由对应的 `tools/export_*.py` 脚本从回放生成，路径保持不变。V355 通过 `types.hpp` 在 `zcy` 命名空间内包含这些数据头文件。新增战术实现放入相应目录，并加入 `strategy.hpp`。V99 等历史多编译单元版本仍由构建工具支持，额外 `.cpp` 必须列入清单的 `sources`。
 
-创建后续版本时，可以使用 `python semifinal_bot/tools/versioning.py copy v99 v100`。脚本会复制全部文件，并将入口与各编译单元路径更新为新版本。目标版本已存在时脚本会停止，避免覆盖现有代码。修改策略后再执行 `build.py` 编译打包。复制与差异检测的回归检查可用 `python semifinal_bot/tools/test_versioning.py`。
+创建后续版本时，可以使用 `python semifinal_bot/tools/versioning.py copy v355 v356`。脚本会递归复制全部文件，并将入口与各编译单元路径更新为新版本。目标版本已存在时脚本会停止，避免覆盖现有代码。修改策略后再执行 `build.py` 编译打包。复制与差异检测的回归检查可用 `python semifinal_bot/tools/test_versioning.py`。
 
 比较重构前后的动作时，先编译两个版本，再将已缓存的官网回放传入比较脚本。下面的示例比较指定系列的四场回放，默认分别以红蓝双方运行。
 

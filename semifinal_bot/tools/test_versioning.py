@@ -42,6 +42,36 @@ class VersioningTests(unittest.TestCase):
             with self.subTest(unsafe=unsafe), self.assertRaises(ValueError):
                 relocate_manifest({"entrypoint": unsafe}, "v1", "v2")
 
+    def test_copy_keeps_header_directories_and_relative_includes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, target = root / "v355", root / "v356"
+            source.mkdir()
+            (source / "submission.json").write_text(json.dumps({
+                "runtime": "cpp", "entrypoint": "v355/main.cpp",
+            }), encoding="utf-8")
+            files = {
+                "main.cpp": '#include "strategy.hpp"\n',
+                "bot.hpp": "struct Bot {};\n",
+                "strategy.hpp": '#include "combat/aim.hpp"\n#include "navigation/movement.hpp"\n',
+                "combat/aim.hpp": '#pragma once\n#include "../bot.hpp"\n',
+                "navigation/movement.hpp": '#pragma once\n#include "../bot.hpp"\n',
+                "data/assault_routes.hpp": "// preserved route data\n",
+            }
+            for name, content in files.items():
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+
+            copy_version(source, target)
+
+            manifest = json.loads((target / "submission.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["entrypoint"], "v356/main.cpp")
+            self.assertNotIn("sources", manifest)
+            for name, content in files.items():
+                self.assertEqual((target / name).read_text(encoding="utf-8"), content)
+            self.assertEqual(changed_sources(source, target), [])
+
     def test_invalid_manifest_does_not_create_target(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
