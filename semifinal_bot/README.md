@@ -63,7 +63,7 @@ python semifinal_bot/tools/build.py v20
 
 压缩包为 `.local/semifinal/build/semifinal-v20.zip`。每个版本通过根目录下的 `submission.json` 指定 C++ 入口。省略版本参数时构建编号最新的版本。
 
-V99 曾采用下面的多编译单元结构。当前 V350 的 `main.cpp` 是唯一编译入口，`bot.hpp` 包含 Bot 状态和调度，其他 `.hpp` 按走位、交火和拆塔协同等职责拆分，路线与站位数据仍在 `data/` 中。修改当前版本时先查看本版 `submission.json`，再定位相应模块。
+V99 曾采用下面的多编译单元结构。V350 和 V351 的 `main.cpp` 是唯一编译入口，`bot.hpp` 包含 Bot 状态和调度，其他 `.hpp` 按走位、交火和拆塔协同等职责拆分，路线与站位数据仍在 `data/` 中。修改当前版本时先查看本版 `submission.json`，再定位相应模块。日常防守保留 V350／1606，V351／1625 是根据第 4 轮正式败局制作的未激活候选，改动与验证局限见[日常前五挑战](日常前五挑战.md)。
 
 以下目录图和 `.cpp` 分工说明适用于 V99。`world.cpp` 读取地图与观测，`combat.cpp` 负责交火与协同，`navigation.cpp` 负责路线与攻塔站位，`movement.cpp` 负责移动和闪避，`actions.cpp` 负责动作调度。`submission.json` 的 `sources` 须列出每个额外编译单元，构建工具会将它们一起编译和打包。
 

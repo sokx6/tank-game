@@ -44,6 +44,9 @@ NINE_N47T5 = "3215967ead1c67182f385ba2de73df9a"
 CZ37SX = "3a18e8dd6c597718ac192b5c9cf82f47"
 EIGHT_F8DRP = "580a2a6018ca438c9fc06b9bc6de0bba"
 TBTKBD = "f41bf6eeab9dcd7f5444fd0a01651a3a"
+FORMAL4_CHARLES = "e4-ddef78c857f6e4c5ec6581f44483266d"
+FORMAL4_HYBRID = "e4-a8ac37dd7a252ebab2de0d374c33b6bf"
+FORMAL4_XIAOMAO = "e4-a696864fab593e7af5085e7f38d63c0a"
 
 
 def restore_record(arena, record, fired):
@@ -170,6 +173,32 @@ class HandoverTests(unittest.TestCase):
                 self.assertGreaterEqual(new["hp"], old["hp"])
                 self.assertLessEqual(new["tower"], old["tower"])
             yield start, old, new
+
+    def test_solo_scout_restores_the_final_tower_lane(self):
+        for _, old, new in self.compare(FORMAL4_CHARLES, 4, 7, 0, 0, (468, 470),
+                                        570, ("v350", "v351"), team=True):
+            self.assertEqual((old["home"], old["tower"]), (0, 33))
+            self.assertEqual((new["home"], new["tower"]), (1, 0))
+            self.assertEqual(new["first"], 508)
+            self.assertEqual(new["end"], 562)
+            # Recovering tower pressure deliberately leaves the opposing
+            # assault alive. The objective takes priority over a knockout.
+            self.assertGreater(new["assault"], old["assault"])
+
+    def test_late_scout_return_is_still_a_loss(self):
+        for _, old, new in self.compare(FORMAL4_CHARLES, 4, 7, 0, 0, (480,),
+                                        570, ("v350", "v351"), team=True):
+            self.assertEqual(new["home"], 0)
+            self.assertEqual((old["tower"], new["tower"]), (33, 3))
+            self.assertLess(new["first"], old["first"])
+
+    def test_working_attack_pair_keeps_its_final_volley(self):
+        for replay, game, index, start, end in ((FORMAL4_HYBRID, 7, 4, 245, 258),
+                                               (FORMAL4_XIAOMAO, 2, 5, 242, 270)):
+            for _, old, new in self.compare(replay, game, index, 0, 0, (start,), end,
+                                            ("v350", "v351"), team=True):
+                for key in ("hp", "scout", "assault", "heavy", "tower", "home", "first", "shots", "end"):
+                    self.assertEqual(new[key], old[key])
 
     def test_assault_takes_free_edge_before_blind_entrance(self):
         for _, old, new in self.compare(US6U5Y, 5, 0, 0, 1, (46, 49, 51, 53), 168,
