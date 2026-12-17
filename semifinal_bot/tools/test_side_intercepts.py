@@ -287,6 +287,15 @@ class SideIntercepts(unittest.TestCase):
         self.assertEqual(old.towers[1].hp, new.towers[1].hp)
         self.assertTrue(new.tanks[0].alive)
 
+    def test_blue_grass_runner_clears_the_corner_before_the_screen(self):
+        for game in ("d25420f3ffdb3f5ba6aba1bc6ddfe30c-4",
+                     "468325539cdad2de9f2336bfd2c103e7-6"):
+            with self.subTest(game=game):
+                data = self.replay(game)
+                old, new = (replay_segment(data, 1, v, 211) for v in ("v394", "v395"))
+                self.assertGreater(old.towers[0].hp, 75)
+                self.assertEqual(new.towers[0].hp, 75)
+
     def test_platform_uses_both_bridges_against_the_north_trap(self):
         data = self.replay("d25420f3ffdb3f5ba6aba1bc6ddfe30c-9")
         old, new = (replay_segment(data, 0, v, 130) for v in ("v393", "v394"))
