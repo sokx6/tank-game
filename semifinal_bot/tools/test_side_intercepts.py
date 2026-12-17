@@ -1,4 +1,4 @@
-"""Short, fixed-command regressions for two observed map-side decisions."""
+"""Short, fixed-command regressions for observed map-side decisions."""
 
 from contextlib import closing
 import json
@@ -45,6 +45,30 @@ class SideIntercepts(unittest.TestCase):
         self.assertFalse(new.tanks[5].alive)
         self.assertEqual(old.towers[1].hp, new.towers[1].hp)
         self.assertTrue(new.tanks[0].alive)
+
+    def test_scout_clears_upper_gate_without_cutting_off_mortar(self):
+        data = self.replay("b740681cb2bd639bc2c173c22de368c2-5")
+        old, new = (replay_segment(data, 0, v, 90) for v in ("v374", "v375"))
+        self.assertLess(old.tanks[1].x, 19)
+        self.assertGreater(new.tanks[1].x, 21)
+        self.assertGreater(new.tanks[1].hp, old.tanks[1].hp)
+        # The mortar strikes a slightly different point on the rim.
+        self.assertAlmostEqual(new.towers[1].hp, old.towers[1].hp, delta=0.1)
+        self.assertLessEqual(replay_segment(data, 0, "v375", 110).towers[1].hp, 225)
+
+    def test_red_lake_runner_passes_single_guard_on_the_bank(self):
+        data = self.replay("e9f745182051da526d84967311bc434b-4")
+        old, new = (replay_segment(data, 0, v, 135) for v in ("v375", "v376"))
+        self.assertGreater(new.tanks[1].x, 25)
+        self.assertGreater(new.tanks[1].hp, old.tanks[1].hp)
+        self.assertLess(new.towers[1].hp, old.towers[1].hp)
+
+    def test_blue_grass_mortar_crosses_before_the_first_lock(self):
+        data = self.replay("c1223913fadf31191a8f45d4fc715e2e-8")
+        old, new = (replay_segment(data, 1, v, 123) for v in ("v375", "v376"))
+        self.assertEqual(new.towers[0].hp, 225)
+        self.assertGreater(old.towers[0].hp, 225)
+        self.assertTrue(new.tanks[5].alive)
 
 
 if __name__ == "__main__":
