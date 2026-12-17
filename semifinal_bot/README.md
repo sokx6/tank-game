@@ -141,9 +141,12 @@ uv run --offline --with requests --with websocket-client python -X utf8 semifina
 uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/site_ops.py restore-defense
 ```
 
-复测已登记的正式或被动败局对手时使用 `--retest-loss`。该选项仅放宽名次范围，仍检查已登记对手、每日额度、同队额度、锁定和冷却。每次只打一组，结算后人工复盘和改版。目标为完整 BO11 以 6 比 3 或更好获胜，6 比 4 和 6 比 5 不计达标。
+复测已登记的正式或被动败局对手时，先运行 `retest-order`。它按[复赛日常 Elo 榜](https://tank.dian.org.cn/semifinal/rankings)从高到低列出主动未达标队伍，显示锁定、未准备、额度和冷却等限制。按最后一行给出的队伍编号，用 `--retest-loss` 发起一组挑战。脚本会在临时换版前和入队前重新检查实时排名。若另一支更高名次的队伍恢复可用，脚本会中止并恢复 V350，不会自动改选或补发。
+
+每组结束后先核对回执、登记实际出战提交、人工复盘和改版，再从榜首重新检查。完整 BO11 需主动赢到 6 胜且至多 3 负，6 比 4、6 比 5 和 V350 被动应战不计主动达标。
 
 ```powershell
+python -X utf8 semifinal_bot/tools/site_ops.py retest-order
 uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/site_ops.py challenge <候选提交编号> <败局对手编号> --retest-loss
 uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/loss_retests.py
 uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/loss_retests.py <已结算比赛编号> --submission <实际锁定提交编号>

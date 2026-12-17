@@ -17,6 +17,20 @@ def snapshot(rank=5):
 
 
 class RankedGuardTests(unittest.TestCase):
+    @patch("site_ops.Path.read_text", return_value="账号：sample\n夜间备用密码：night\n密码：regular")
+    @patch("site_ops.requests.Session")
+    def test_night_login_requires_the_website_flag_and_separate_local_setting(self, factory, _read):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                session = factory.return_value = Mock(headers={})
+                session.get.return_value.json.return_value = {"night_login_open": enabled}
+                session.post.return_value.json.return_value = {"token": "test"}
+                self.assertIs(connect(), session)
+                payload = session.post.call_args.kwargs["json"]
+                self.assertEqual(payload["password"], "night" if enabled else "regular")
+                self.assertEqual(payload.get("night_backup", False), enabled)
+                session.post.assert_called_once()
+
     def test_elo_priority_only_excludes_qualified_active_candidates(self):
         board = snapshot(8)
         board["rows"].extend({"team_id": team, "rank": rank} for team, rank in

@@ -231,7 +231,8 @@ def start_ranked(session, submission, defender, *, goal_rank=RANKED_TARGET, rete
 def connect() -> requests.Session:
     credentials = (ROOT / "docs/private/比赛账号.md").read_text(encoding="utf-8")
     username = re.search(r"账号\s*[：:]\s*`?([^`\s]+)", credentials)
-    password = re.search(r"密码\s*[：:]\s*`?([^`\s]+)", credentials)
+    password = re.search(r"(?<!备用)密码\s*[：:]\s*`?([^`\s]+)", credentials)
+    backup = re.search(r"(?:夜间)?备用密码\s*[：:]\s*`?([^`\s]+)", credentials)
     if username is None or password is None:
         raise ValueError("无法从本地私有配置读取登录信息")
     # A gateway outage just after queueing must not lose a pending review.
@@ -242,11 +243,14 @@ def connect() -> requests.Session:
             time.sleep(delay)
         session = requests.Session()
         try:
-            response = session.post(
-                BASE + "/api/login",
-                json={"username": username.group(1), "password": password.group(1)},
-                timeout=20,
-            )
+            login = {"username": username.group(1), "password": password.group(1)}
+            if backup:
+                # Use the same availability flag and login mode as the website.
+                # Never try a regular password as a night password or vice versa.
+                info = get_json(session, "/api/public/signup")
+                if info.get("night_login_open") is True:
+                    login.update(night_backup=True, password=backup.group(1))
+            response = session.post(BASE + "/api/login", json=login, timeout=20)
             response.raise_for_status()
             session.headers["Authorization"] = "Bearer " + response.json()["token"]
             return session
