@@ -65,7 +65,7 @@ python semifinal_bot/tools/build.py v20
 
 压缩包为 `.local/semifinal/build/semifinal-v20.zip`。每个版本通过根目录下的 `submission.json` 指定 C++ 入口。省略版本参数时构建编号最新的版本。
 
-V99 曾采用下面的多编译单元结构。V350 至 V353 的 `main.cpp` 是唯一编译入口，`bot.hpp` 包含 Bot 状态和调度，其他 `.hpp` 按走位、交火和拆塔协同等职责拆分，路线与站位数据仍在 `data/` 中。修改当前版本时先查看本版 `submission.json`，再定位相应模块。日常防守保留 V350／1606，V353／1631 是最新候选，包含装填期间预瞄、贴身双发与侦察接续拆塔。V352／1628 对 Charles_mini 为 4 比 6。各版实际出战和验证局限见[日常前五挑战](日常前五挑战.md)。
+V99 曾采用下面的多编译单元结构。V350 至 V354 的 `main.cpp` 是唯一编译入口，`bot.hpp` 包含 Bot 状态和调度，其他 `.hpp` 按走位、交火和拆塔协同等职责拆分，路线与站位数据仍在 `data/` 中。修改当前版本时先查看本版 `submission.json`，再定位相应模块。日常防守保留 V350／1606，V354／1635 是最新候选，在装填期间预瞄、贴身双发与侦察接续拆塔之上，修正草丛隐藏接触的瞄准方向并模拟短程脱困。V352 对 Charles_mini、V353 对队伍 78 均为 4 比 6。各版实际出战和验证局限见[日常前五挑战](日常前五挑战.md)。
 
 以下目录图和 `.cpp` 分工说明适用于 V99。`world.cpp` 读取地图与观测，`combat.cpp` 负责交火与协同，`navigation.cpp` 负责路线与攻塔站位，`movement.cpp` 负责移动和闪避，`actions.cpp` 负责动作调度。`submission.json` 的 `sources` 须列出每个额外编译单元，构建工具会将它们一起编译和打包。
 
