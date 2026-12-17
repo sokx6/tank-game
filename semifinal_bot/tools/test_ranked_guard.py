@@ -91,6 +91,34 @@ class RankedGuardTests(unittest.TestCase):
             board["challenge"].update(override)
             with self.assertRaises(ChallengeBlocked):
                 check_challenge(board, 80, 34)
+
+    def test_authorized_loss_retest_allows_lower_rank_without_relaxing_default(self):
+        board = snapshot(12)
+        board["rows"][0]["rank"] = 4
+        self.assertEqual(check_challenge(board, 80, 34, retest_loss=True)[1]["rank"], 12)
+        with self.assertRaises(ChallengeBlocked):
+            check_challenge(board, 80, 34)
+        for team, rival in ((80,80),(80,999),(99,34)):
+            with self.subTest(team=team,rival=rival), self.assertRaises(ChallengeBlocked):
+                check_challenge(board,team,rival,retest_loss=True)
+        board["rows"][1]["team_id"] = 104
+        board["challenge"]["ready"].append(104)
+        with self.assertRaises(ChallengeBlocked):
+            check_challenge(board,80,104,retest_loss=True)
+
+    def test_retest_still_obeys_lock_quota_and_cooldown(self):
+        for field, value in (("locked",[34]),("current",{"code":"busy"}),
+                             ("enabled",False),("ready",[])):
+            board = snapshot(12)
+            board["challenge"][field] = value
+            with self.subTest(field=field), self.assertRaises(ChallengeBlocked):
+                check_challenge(board,80,34,retest_loss=True)
+        for field, value in (("used",100),("pairs",{"34":10}),("cooldown",1),
+                             ("opponents",{"34":180})):
+            board = snapshot(12)
+            board["challenge"]["quota"][field] = value
+            with self.subTest(field=field), self.assertRaises(ChallengeBlocked):
+                check_challenge(board,80,34,retest_loss=True)
         for override in [{"pairs": {"34": 10}}, {"cooldown": 2}, {"used": 100},
                          {"opponents": {"34": 35}}]:
             board = snapshot()

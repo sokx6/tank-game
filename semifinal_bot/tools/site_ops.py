@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import requests
+from loss_retests import targets as loss_retest_targets
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,10 +37,15 @@ def top_five_target(own, opponent, *, goal_rank=RANKED_TARGET):
                 and own["team_id"] != opponent["team_id"])
 
 
-def check_challenge(board, team, defender, *, goal_rank=RANKED_TARGET):
+def check_challenge(board, team, defender, *, goal_rank=RANKED_TARGET, retest_loss=False):
     own = next((r for r in board["rows"] if r["team_id"] == team), None)
     rival = next((r for r in board["rows"] if r["team_id"] == defender), None)
-    if not top_five_target(own, rival, goal_rank=goal_rank):
+    if retest_loss:
+        if not (own and rival and team != defender and defender in loss_retest_targets()
+                and type(own.get("rank")) is int and own["rank"] >= 1
+                and type(rival.get("rank")) is int and rival["rank"] >= 1):
+            raise ChallengeBlocked("仅可复测用户授权的正式或被挑战败局对手")
+    elif not top_five_target(own, rival, goal_rank=goal_rank):
         raise ChallengeBlocked(f"只挑战排名高于本队的前五队伍，到达第 {goal_rank} 名后停止")
     state = board["challenge"]
     if state["current"] or any(t in state["locked"] for t in (team, defender)):
@@ -131,7 +137,7 @@ def restore_defense(session):
             save_daily_operation(state)
 
 
-def start_ranked(session, submission, defender, *, goal_rank=RANKED_TARGET):
+def start_ranked(session, submission, defender, *, goal_rank=RANKED_TARGET, retest_loss=False):
     """Temporarily select a candidate, enqueue ONCE, then restore V350.
 
     The platform freezes both submissions when it accepts the queue entry.
@@ -145,16 +151,19 @@ def start_ranked(session, submission, defender, *, goal_rank=RANKED_TARGET):
         if submission not in ids or DEFENSE_SUBMISSION not in ids:
             raise ChallengeBlocked("候选或 V350 防守提交不在本队提交列表中")
         state = dict(candidate=submission, defender=defender, defense=DEFENSE_SUBMISSION,
-                     started_at=time.time(), phase="checking", restored=False)
+                     started_at=time.time(), phase="checking", restored=False,
+                     retest_loss=retest_loss)
         save_daily_operation(state)
         try:
             # Reject busy/cooling targets before opening the temporary window.
-            check_challenge(get_json(session, STANDINGS), team, defender, goal_rank=goal_rank)
+            check_challenge(get_json(session, STANDINGS), team, defender,
+                            goal_rank=goal_rank, retest_loss=retest_loss)
             state["phase"] = "activating"
             save_daily_operation(state)
             set_daily_submission(session, submission)
             # Recheck immediately before POST. Eligibility may have changed.
-            own, rival = check_challenge(get_json(session, STANDINGS), team, defender, goal_rank=goal_rank)
+            own, rival = check_challenge(get_json(session, STANDINGS), team, defender,
+                                        goal_rank=goal_rank, retest_loss=retest_loss)
             state["phase"] = "sending"
             save_daily_operation(state)
             response = session.post(BASE + "/api/team/rehearsal/challenges",
@@ -241,6 +250,7 @@ def main() -> None:
     ranked.add_argument("submission", type=int)
     ranked.add_argument("opponent", type=int)
     ranked.add_argument("--goal-rank", type=int, default=RANKED_TARGET, choices=range(1, RANKED_TARGET + 1))
+    ranked.add_argument("--retest-loss", action="store_true", help="复测已记录败局对手，允许前五外或低于本队的对手")
     commands.add_parser("opponents", help="列出可邀请的队伍")
     room = commands.add_parser("room", help="查询指定复赛练习房的当前比分和记录")
     room.add_argument("code")
@@ -312,7 +322,8 @@ def main() -> None:
         })
     elif args.action == "challenge":
         try:
-            response, _, _ = start_ranked(session, args.submission, args.opponent, goal_rank=args.goal_rank)
+            response, _, _ = start_ranked(session, args.submission, args.opponent,
+                                          goal_rank=args.goal_rank, retest_loss=args.retest_loss)
         except ChallengeBlocked as exc:
             raise SystemExit(str(exc)) from exc
         if not response.ok:

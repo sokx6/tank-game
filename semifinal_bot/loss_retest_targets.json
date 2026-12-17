@@ -1,0 +1,193 @@
+{
+  "description": "用户授权复测的第4轮正式所有小局败局（含赢下系列中的败局）及近期被挑战败局对手。目标为完整BO11以6比3或更好获胜。",
+  "targets": [
+    {
+      "team_id": 34,
+      "name": "卡了",
+      "evidence": [
+        "e4-be4f56cda0498908b443cddefc3f3912"
+      ]
+    },
+    {
+      "team_id": 92,
+      "name": "君莫笑",
+      "evidence": [
+        "e4-b16d4321fbc71cc9f8c7736931c82b50"
+      ]
+    },
+    {
+      "team_id": 102,
+      "name": "人生若只如初见",
+      "evidence": [
+        "e4-cce1b3fe2e33a68c8696da9f49f76b1b",
+        "004bdb51ac8ae86eb7c1e0f3d6dfbcb2",
+        "06d1ffc161b7d30ca8430a0a5d647c8b",
+        "31d665f8e4b610b712da57349ed7f492"
+      ]
+    },
+    {
+      "team_id": 128,
+      "name": "pipi",
+      "evidence": [
+        "e4-f5eda3690a5b076958f7313da39435c7"
+      ]
+    },
+    {
+      "team_id": 115,
+      "name": "Charles_mini",
+      "evidence": [
+        "e4-ddef78c857f6e4c5ec6581f44483266d"
+      ]
+    },
+    {
+      "team_id": 68,
+      "name": "滑稽米看MyGORY变成迷途之种子杯",
+      "evidence": [
+        "e4-6b448f56f83f6c195bc4f1fb592f47fb"
+      ]
+    },
+    {
+      "team_id": 114,
+      "name": "凡是吴神说的一点都队",
+      "evidence": [
+        "e4-b5c5a33947557432ca8e542390e2e814"
+      ]
+    },
+    {
+      "team_id": 51,
+      "name": "雷霆爆炸小猫咪",
+      "evidence": [
+        "e4-a696864fab593e7af5085e7f38d63c0a"
+      ]
+    },
+    {
+      "team_id": 107,
+      "name": "Hybrid",
+      "evidence": [
+        "e4-a8ac37dd7a252ebab2de0d374c33b6bf"
+      ]
+    },
+    {
+      "team_id": 73,
+      "name": "我是DJ灰太狼",
+      "evidence": [
+        "e4-d0c8db5d03db5cb85df7040224751688"
+      ]
+    },
+    {
+      "team_id": 64,
+      "name": "茶茶",
+      "evidence": [
+        "642e8597b21fb1e8c5530121b6ef385c",
+        "e4-67d4ac45ce4b33cf4d0089f23658f2c3"
+      ]
+    },
+    {
+      "team_id": 30,
+      "name": "补药再刷咕咕嘎嘎长经验了QWQ",
+      "evidence": [
+        "95c55c931e665fcb05b5fbf01efcd807",
+        "e4-aca9e5e4258977f831687c985b4b2077"
+      ]
+    },
+    {
+      "team_id": 78,
+      "name": "地面传奇种田酒鬼红莲",
+      "evidence": [
+        "fc2386050f7e339065455934a4104f7f",
+        "e4-945463d7cab7481314d758a208241ec1"
+      ]
+    },
+    {
+      "team_id": 37,
+      "name": "你能做的岂止如此",
+      "evidence": [
+        "e4-1cc6bf2c6d9805d4be90a2b5875d64aa"
+      ]
+    },
+    {
+      "team_id": 65,
+      "name": "CatGPT",
+      "evidence": [
+        "e4-b3e96f2b5014ff111769d69cfe6ba6c8"
+      ]
+    },
+    {
+      "team_id": 48,
+      "name": "姜同学的雷霆大坦克",
+      "evidence": [
+        "e4-f5e0e85aebd304a9f648986a118b43cc"
+      ]
+    },
+    {
+      "team_id": 85,
+      "name": "大肥鱼吃token",
+      "evidence": [
+        "e4-a2c4c6132dd503b085a3c22ef919e826"
+      ]
+    },
+    {
+      "team_id": 120,
+      "name": "一七陆起",
+      "evidence": [
+        "e4-32ab5cb406f0320b543a62c1a932415b"
+      ]
+    },
+    {
+      "team_id": 44,
+      "name": "神码都是浮芸",
+      "evidence": [
+        "e4-551c571937c248b027badc318d4b25fe"
+      ]
+    },
+    {
+      "team_id": 118,
+      "name": "winnnn!!!",
+      "evidence": [
+        "e4-c946299fddd68fd96fbd46bb7c87ce1f"
+      ]
+    },
+    {
+      "team_id": 129,
+      "name": "乐邦詹士",
+      "evidence": [
+        "e4-9a7e835af644bda1ba0cbacce4590e7b"
+      ]
+    },
+    {
+      "team_id": 76,
+      "name": "OvO",
+      "evidence": [
+        "e4-d695fc208986d41bd4d4d806f1e63620"
+      ]
+    },
+    {
+      "team_id": 58,
+      "name": "自定义名称1",
+      "evidence": [
+        "e4-e372923b65bf2cd2644a0489dce9b6cc"
+      ]
+    },
+    {
+      "team_id": 38,
+      "name": "请输入队伍名称",
+      "evidence": [
+        "e4-bcf6edf94c42454528df1698cee04686"
+      ]
+    },
+    {
+      "team_id": 31,
+      "name": "法则克兰",
+      "evidence": [
+        "e4-4fc1b2631e32452a4965ffd35162cbb7"
+      ]
+    },
+    {
+      "team_id": 67,
+      "name": "两只奶蛙对对碰",
+      "evidence": [
+        "e4-30bf9ec53823a91c59cb44da4538b703"
+      ]
+    }
+  ]
+}

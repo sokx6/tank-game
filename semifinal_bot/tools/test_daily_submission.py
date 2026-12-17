@@ -76,6 +76,17 @@ class DailySubmissionTests(unittest.TestCase):
         self.assertEqual(self.journal()["reply"]["code"], "SAMPLE")
         self.session.post.assert_called_once()
 
+    def test_authorized_retest_also_restores_v350(self):
+        self.boards = [snapshot(12),snapshot(12)]
+        for board in self.boards:
+            board["rows"][0]["rank"] = 4
+        start_ranked(self.session,1700,34,retest_loss=True)
+        self.assertEqual(self.selected,DEFENSE_SUBMISSION)
+        self.assertTrue(self.journal()["restored"])
+        self.assertTrue(self.journal()["retest_loss"])
+        self.assertEqual(self.official,1585)
+        self.session.post.assert_called_once()
+
     def test_busy_or_quota_rejection_restores_without_post(self):
         for state in ({"current": {"code": "incoming"}}, {"locked": [34]}):
             with self.subTest(state=state):

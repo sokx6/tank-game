@@ -4,6 +4,8 @@
 
 各版的线上验收、候选选择及正式测评安排见[复赛策略与验证记录](复赛策略与验证记录.md)。
 
+第 4 轮的全部 100 个小局败局及逐局回放入口见[正式测评败局复盘](第4轮正式测评败局复盘.md)。覆盖 26 个对手，包括赢下系列中的小局失利。事件时间线和关键帧分析与完整视频播放分开记录。
+
 ## 目录
 
 - `v0/` 是基础策略入口，`v1/` 开启三车协同，两者使用 `common/bot.hpp`。
@@ -63,7 +65,7 @@ python semifinal_bot/tools/build.py v20
 
 压缩包为 `.local/semifinal/build/semifinal-v20.zip`。每个版本通过根目录下的 `submission.json` 指定 C++ 入口。省略版本参数时构建编号最新的版本。
 
-V99 曾采用下面的多编译单元结构。V350 和 V351 的 `main.cpp` 是唯一编译入口，`bot.hpp` 包含 Bot 状态和调度，其他 `.hpp` 按走位、交火和拆塔协同等职责拆分，路线与站位数据仍在 `data/` 中。修改当前版本时先查看本版 `submission.json`，再定位相应模块。日常防守保留 V350／1606，V351／1625 是根据第 4 轮正式败局制作的未激活候选，改动与验证局限见[日常前五挑战](日常前五挑战.md)。
+V99 曾采用下面的多编译单元结构。V350 至 V353 的 `main.cpp` 是唯一编译入口，`bot.hpp` 包含 Bot 状态和调度，其他 `.hpp` 按走位、交火和拆塔协同等职责拆分，路线与站位数据仍在 `data/` 中。修改当前版本时先查看本版 `submission.json`，再定位相应模块。日常防守保留 V350／1606，V353／1631 是最新候选，包含装填期间预瞄、贴身双发与侦察接续拆塔。V352／1628 对 Charles_mini 为 4 比 6。各版实际出战和验证局限见[日常前五挑战](日常前五挑战.md)。
 
 以下目录图和 `.cpp` 分工说明适用于 V99。`world.cpp` 读取地图与观测，`combat.cpp` 负责交火与协同，`navigation.cpp` 负责路线与攻塔站位，`movement.cpp` 负责移动和闪避，`actions.cpp` 负责动作调度。`submission.json` 的 `sources` 须列出每个额外编译单元，构建工具会将它们一起编译和打包。
 
@@ -123,6 +125,16 @@ uv run --offline --with requests --with websocket-client python -X utf8 semifina
 ```powershell
 uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/site_ops.py restore-defense
 ```
+
+复测已登记的正式或被动败局对手时使用 `--retest-loss`。该选项仅放宽名次范围，仍检查已登记对手、每日额度、同队额度、锁定和冷却。每次只打一组，结算后人工复盘和改版。目标为完整 BO11 以 6 比 3 或更好获胜，6 比 4 和 6 比 5 不计达标。
+
+```powershell
+uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/site_ops.py challenge <候选提交编号> <败局对手编号> --retest-loss
+uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/loss_retests.py
+uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/loss_retests.py <已结算比赛编号> --submission <实际锁定提交编号>
+```
+
+目标清单在 `loss_retest_targets.json`，逐组成绩保存在忽略提交的 `.local/semifinal/loss-retests/progress.json`。记录前须核对入队回执与实际出战，不能把恢复后的 V350 记为主动候选。
 
 这些操作不更换正式测评版本。Git 仅本地 commit，暂不 push。脚本测试使用模拟请求，测试不会消耗线上额度。
 
