@@ -1,4 +1,4 @@
-"""Choose the V100..V421 baseline by a complete local round robin. No network."""
+"""Run the frozen baseline league or a separate V0..VN full round robin."""
 
 import argparse
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
@@ -12,7 +12,7 @@ from batch_matches import run_block
 from local_native import build_native
 from local_tournament import (BOT, BUILD, MAPS, configuration, connect_db, empty_table,
                               standings, update_table, write_status)
-from report_local_tournament import check_results, report
+from report_local_tournament import check_results, pool_summary, report
 from versioning import copy_version
 
 
@@ -155,35 +155,80 @@ def finish(db, directory, config):
     (directory / "status.tmp.json").replace(directory / "status.json")
 
 
+def finish_all(db, directory, config):
+    versions = config["versions"]
+    if configuration(versions, "native-batch") != config:
+        raise RuntimeError("Tournament inputs changed during the run")
+    winner = certified_winner(db, versions)
+    board = standings(db, versions)
+    status = json.loads((directory / "status.json").read_bytes())
+    best = winner["version"]
+    lines = [f"# {versions[0].upper()} 至 {versions[-1].upper()} 全量对练",
+             "", f"冠军为 {best.upper()}。胜计 1 分，平计 0.5 分，负计 0 分。",
+             "", *pool_summary(board)]
+    (directory / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    status.update(state="complete", winner=best, estimated_remaining_seconds=0)
+    (directory / "status.tmp.json").write_text(json.dumps(status, indent=2), encoding="utf-8")
+    (directory / "status.tmp.json").replace(directory / "status.json")
+    print(f"冠军 {best.upper()}  {winner['wins']} 胜 {winner['draws']} 平 "
+          f"{winner['losses']} 负  得分率 {winner['point_rate']:.2%}", flush=True)
+    print(directory / "report.md", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--build-workers", type=int, default=4)
+    parser.add_argument("--through", type=int, help="Rank V0 through this version in a separate directory")
+    parser.add_argument("--plan", action="store_true", help="Check roster and schedule without starting games")
     args = parser.parse_args()
     if min(args.workers, args.build_workers) < 1:
         parser.error("worker counts must be positive")
-    RUN.mkdir(parents=True, exist_ok=True)
+    versions, directory = VERSIONS, RUN
+    if args.through is not None:
+        if args.through < 1:
+            parser.error("--through must be at least 1")
+        versions = [f"v{i}" for i in range(args.through + 1)]
+        directory = BUILD.parent / f"league-v0-v{args.through}"
+    for version in versions:
+        manifest = json.loads((BOT / version / "submission.json").read_bytes())
+        for name in [manifest["entrypoint"], *manifest.get("sources", [])]:
+            if not (BOT / name).is_file():
+                parser.error(f"Missing {version} source: {name}")
+    total = sum(len(a)*len(b)-len(set(a) & set(b)) for a,b,_ in schedule(versions))
+    if total != len(versions)*(len(versions)-1)*MAPS:
+        raise RuntimeError("Incorrect tournament length")
+    print(f"{versions[0]}..{versions[-1]}  {len(versions)} 个版本  {total:,} 局  "
+          f"每版 {2*(len(versions)-1)*MAPS:,} 局  {directory}", flush=True)
+    if args.plan:
+        return
+    directory.mkdir(parents=True, exist_ok=True)
     # This lock is released by the OS if the coordinator crashes. Keep it
     # separate from the results DB, which must stay readable during play.
-    with closing(sqlite3.connect(RUN / "lock.sqlite3", timeout=0)) as lock:
+    with closing(sqlite3.connect(directory / "lock.sqlite3", timeout=0)) as lock:
         try:
             lock.execute("BEGIN EXCLUSIVE")
         except sqlite3.OperationalError as exc:
             raise SystemExit("The historical tournament is already running") from exc
-        execute(args)
+        execute(args, directory, versions)
 
 
-def execute(args):
-    pid = RUN / "pid.json"
+def execute(args, directory, versions):
+    pid = directory / "pid.json"
     pid.write_text(json.dumps(dict(pid=os.getpid(), workers=args.workers)), encoding="utf-8")
-    print(f"Checking {len(VERSIONS)} versions, {args.workers} workers", flush=True)
+    print(f"Checking {len(versions)} versions, {args.workers} workers", flush=True)
     with ThreadPoolExecutor(max_workers=args.build_workers) as builders:
-        list(builders.map(build_native, VERSIONS))
-    config = configuration(VERSIONS, "native-batch")
-    db = connect_db(RUN / "games.sqlite3", dict(config, block=BLOCK))
+        for n, _ in enumerate(builders.map(build_native, versions), 1):
+            if n % 20 == 0 or n == len(versions):
+                print(f"编译检查 {n}/{len(versions)}", flush=True)
+    config = configuration(versions, "native-batch")
+    db = connect_db(directory / "games.sqlite3", dict(config, block=BLOCK))
     try:
-        if play(db, RUN, VERSIONS, args.workers):
-            finish(db, RUN, config)
+        if play(db, directory, versions, args.workers):
+            if args.through is None:
+                finish(db, directory, config)
+            else:
+                finish_all(db, directory, config)
     finally:
         db.close()
 
