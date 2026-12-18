@@ -98,12 +98,13 @@ inline bool Bot::opening_flank(const Tank& tank, Vec& goal) const {
     const bool gate = side == 1 && field_name == u8"拓竹·双闸货站";
     const bool garden = field_name == u8"青年园·月下回廊";
     const bool bridge = field_name == u8"云端·悬空平台";
-    const bool wire = field_name == u8"拓竹·线材料仓";
-    const bool lake = field_name == u8"东九·湖光";
+    const bool wire = side == 0 && field_name == u8"拓竹·线材料仓";
+    const bool lake = side == 1 && field_name == u8"东九·湖光";
+    const bool grass = side == 0 && field_name == u8"喻园·折线草廊";
     const bool roof = field_name==u8"光谷·屋顶花园";
     const bool grove = field_name==u8"喻家山·梧桐道";
     const bool printer = field_name==u8"拓竹·打印工坊";
-    if (tank.role != "assault" || (!gate && !garden && !bridge && !wire && !lake && !roof && !grove && !printer) || tick > 111 || tank.hp <= 24 ||
+    if (tank.role != "assault" || (!grass && !gate && !garden && !bridge && !wire && !lake && !roof && !grove && !printer) || tick > 111 || tank.hp <= 24 ||
         assault_started_siege || towers[1-side].locks != 3 ||
         plan_tower_shot(tank.pos,false,true).impact) return false;
     const auto stalled = stalled_ticks.find(tank.id);
@@ -126,14 +127,29 @@ inline bool Bot::opening_flank(const Tank& tank, Vec& goal) const {
         }
         return false;
     };
+    if (grass) {
+        // Enter on the inside edge so the runner can see the tower
+        // before the scout closes the outside corner.
+        constexpr Vec inside[] = {
+            {2.5,8.},{6.5,8.1},{10.4,8.3},{13.4,8.5},
+            {17.35,8.7},{18.7,8.68},{20.52,8.75},{23.45,8.75}
+        };
+        return follow(inside);
+    }
+    if (printer && side == 1) {
+        // Join the near aisle, then leave the contested bend to the planner.
+        if (tick > 38) return false;
+        Vec aisle[] = {
+            {2.5,8.},{5.8,8.5},{8.6,8.8},{11.1,9.2},{13.6,9.4},
+            {15.9,9.0},{17.8,7.6},{18.9,7.5},{19.2,6.8},{20.4,6.8},{23.35,7.5}
+        };
+        for (auto& q : aisle) q = {width - q.x, height - q.y};
+        return follow(aisle);
+    }
     if (printer) {
-        // Use the same central-aisle assault route from either spawn.
-        // Mirroring the tested red route gives blue a supported approach
-        // instead of leaving its first bottleneck entirely to generic pathing.
-        Vec path[]={{2.5,8.},{7.52,8.6},{11.48,9.47},{11.49,11.65},
+        constexpr Vec path[]={{2.5,8.},{7.52,8.6},{11.48,9.47},{11.49,11.65},
             {11.5,14.48},{14.52,14.52},{15.56,16.45},{18.64,16.47},
             {20.41,15.95},{20.52,14.48},{24.38,14.54}};
-        if (side==1) for (auto& q:path) q={width-q.x,height-q.y};
         return follow(path);
     }
     if (grove) {
@@ -149,7 +165,8 @@ inline bool Bot::opening_flank(const Tank& tank, Vec& goal) const {
         return follow(path);
     }
     if (roof && side==0) {
-        // Take the north lip of the gap alongside the scout.
+        // Release the route at the lip, before the scout can pin us there.
+        if (tick > 38) return false;
         constexpr Vec path[] = {
             {2.5,8.},{4.8,7.78},{7.6,7.6},{9.28,5.95},
             {10.07,4.45},{14.55,4.54},{16.55,4.65},{17.6,5.5},
@@ -194,54 +211,18 @@ inline bool Bot::opening_flank(const Tank& tank, Vec& goal) const {
         };
         return follow(path);
     }
+    // Lake red and warehouse blue use live pathfinding from spawn.
+    // The outer lanes can strand them opposite the enemy scout.
     if (lake) {
-        if (side==1) {
-            // Cut inside the northern wall and trail the mortar
-            // through the center. Leave the top pass to the scout.
-            constexpr Vec middle[]={{33.5,8.},{31.47,8.53},{28.3,9.07},
-                {25.46,9.22},{23.42,10.42},{21.47,11.62},{20.56,12.18},
-                {17.55,12.52},{15.43,12.12},{12.42,11.42},{10.47,9.51},
-                {9.51,9.44},{7.84,9.59}};
-            return follow(middle);
-        }
-        // Approach on the spawn bank. Leave the centre bridge for the
-        // mortar. At the narrow pass, take the far shoulder first if a
-        // visible guard is moving onto the scout's line.
-        const double sign=side==1 ? -1. : 1.;
-        const double progress=side==1 ? width-tank.pos.x : tank.pos.x;
-        for (const auto& enemy:enemies) {
-            const double ahead=(enemy.pos.x-tank.pos.x)*sign;
-            if (enemy.role!="scout" || ahead>11. || ahead< -1. ||
-                enemy.pos.y>6.0 || enemy.pos.y<3.65 ||
-                progress<12. || progress>20.3 ||
-                tank.pos.y>5.2 || tick>85) continue;
-            const Vec outside{side==1 ? 15.54 : width-15.54,2.90};
-            if (clear_path(tank.pos,outside) && !enemy_blocks_path(tank,outside)) {
-                goal=outside;
-                return true;
-            }
-        }
-        Vec path[] = {
-            {33.5,8.}, {31.45,7.8}, {28.2,7.50}, {27.52,6.68},
-            {27.48,5.52}, {26.8,4.74}, {24.4,4.23}, {22.2,4.02},
-            {18.6,3.71}, {15.45,3.65}, {12.6,3.62}, {10.24,3.85},
-            {8.23,4.61}, {7.82,5.9}, {7.8,7.54}, {7.83,8.86}
-        };
-        if (side==0) for (Vec& point:path) point.x=width-point.x;
-        return follow(path);
+        // Cut inside the northern wall and trail the mortar
+        // through the center. Leave the top pass to the scout.
+        constexpr Vec middle[]={{33.5,8.},{31.47,8.53},{28.3,9.07},
+            {25.46,9.22},{23.42,10.42},{21.47,11.62},{20.56,12.18},
+            {17.55,12.52},{15.43,12.12},{12.42,11.42},{10.47,9.51},
+            {9.51,9.44},{7.84,9.59}};
+        return follow(middle);
     }
     if (wire) {
-        if (side==1) {
-            // Leave the northern screen to the scout. Loop behind the
-            // home tower and trail the mortar outside the southern wall.
-            constexpr Vec south[] = {
-                {33.5,8.},{33.42,10.53},{32.55,12.8},{31.55,13.94},
-                {29.54,15.54},{27.52,16.54},{22.46,17.5},{19.56,17.5},
-                {17.59,17.49},{16.26,17.49},{15.53,19.46},{10.4,19.39},
-                {8.5,18.54},{8.5,16.53}
-            };
-            return follow(south);
-        }
         // Let navigation handle the spawn before joining the lower passage.
         if (tick < 28) return false;
         // Leave the upper interception to the scout.
