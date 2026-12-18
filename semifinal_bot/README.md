@@ -4,6 +4,32 @@
 
 各版的线上验收、候选选择及正式测评安排见[复赛策略与验证记录](复赛策略与验证记录.md)。
 
+## 现行工作目录与本地对练
+
+`latest/` 是持续开发的目录。历史版本 `vNNN/` 保留完整源码，日常只看战术变化可用 `git diff -- semifinal_bot/latest`。历史基线、上一个编号版本、线上防守 V350 和正式选择是四个独立概念。
+
+首次运行 `historical_league.py` 在本地官方示例引擎上完成 V100–V421 循环赛。322 个版本两两相遇，每对版本在十图换边各打一局，共 1,033,620 局，每版 6,420 局。胜计 1 分，平计 0.5 分，负计 0 分。同分比较平均塔血差、平均获胜用时，再按版本号从小到大。赛程未完时，各版对手和地图分布不同，临时排名不能作为基线。
+
+每个版本有独立的决策状态。同行动的对局共享战场，任一方指令分歧时分开推进。历史 V403 第 80–160 帧附带调试字符串，本地适配器只对它去掉 `debug` 字段，保留所有控制指令。赛程按批写入 SQLite。中断后再次运行原命令可接续。需要暂停时在运行目录创建名为 `stop` 的文件，当前批结束后停下，续跑前移走该文件。
+
+```powershell
+python -X utf8 -u semifinal_bot/tools/historical_league.py --workers 20
+python -X utf8 semifinal_bot/tools/watch_local_tournament.py --run-dir .local/semifinal/tournament-v100-v421-final --once
+```
+
+第二条只查进度。去掉 `--once` 可在另一个终端持续查看。完整校验通过后将冠军写入 `semifinal_bot/baseline.json` 并首次复制到 `latest/`，已有开发目录保持原样。详细赛果保存在运行目录的 `report.md`。基线固定，后续候选无需重跑全量赛。
+
+每次看完天梯回放后在 `latest/` 修改。下列命令将改动保存为下一个编号并单独编译、打包、对练。每个对手 20 局，分别胜多负少才可以上传。同一版本同时是基线和上一版时只打一次。平局单列。V422 的上一版为 V421。
+
+```powershell
+$candidate = python -X utf8 semifinal_bot/tools/versioning.py snapshot
+if ($LASTEXITCODE -ne 0) { throw '未创建快照' }
+python -X utf8 semifinal_bot/tools/compare_previous.py $candidate
+if ($LASTEXITCODE -ne 0) { throw '未通过对练' }
+```
+
+打包路径为 `.local/semifinal/build/semifinal-vNNN.zip`。上传时重新读取该包对应的逐局结果，检查源码、程序、引擎及 SHA-256。挑战前核对官网候选的压缩包摘要。一次只发一组，赛后在[日常前五挑战](日常前五挑战.md)记下阵营、地图、攻塔先后手和关键帧。后续主要依据天梯回放改动。
+
 当前源码结构见[代码结构](代码结构.md)。V355 是从 V354 拆分的结构重构版，`bot.hpp` 从 4171 行缩为 479 行，按核心调度、交火、移动、拆塔和协同分类保存实现。战术行为保持不变，尚未上传官网。日常被动应战继续固定为 V350／1606。
 
 V356 在 V355 的目录结构上修复近战双发目标进入草丛后的跟踪中断，只在已启动双发、目标最后可见不超过 2 帧时延续瞄准。完整系列的线上验收和局限见[日常前五挑战](日常前五挑战.md)。
@@ -143,13 +169,13 @@ uv run --offline --with requests --with websocket-client python -X utf8 semifina
 uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/site_ops.py restore-defense
 ```
 
-复测已登记的正式或被动败局对手时，先运行 `retest-order`。它按[复赛日常 Elo 榜](https://tank.dian.org.cn/semifinal/rankings)从高到低列出主动未达标队伍，显示锁定、未准备、额度和冷却等限制。按最后一行给出的队伍编号，用 `--retest-loss` 发起一组挑战。脚本会在临时换版前和入队前重新检查实时排名。若另一支更高名次的队伍恢复可用，脚本会中止并恢复 V350，不会自动改选或补发。
+复测时优先第五轮前五中输掉系列的对手，然后是该轮其余系列败局，最后是其他败局。各组内部按[复赛日常 Elo 榜](https://tank.dian.org.cn/semifinal/rankings)从高到低，跳过不可挑战或已主动达标的队伍。查询和入队都带 `--round-five-first`。脚本在临时换版前和入队前再次检查；若优先目标变动，会中止并恢复 V350。
 
 每组结束后先核对回执、登记实际出战提交、人工复盘和改版，再从榜首重新检查。完整 BO11 需主动赢到 6 胜且至多 3 负，6 比 4、6 比 5 和 V350 被动应战不计主动达标。
 
 ```powershell
-python -X utf8 semifinal_bot/tools/site_ops.py retest-order
-uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/site_ops.py challenge <候选提交编号> <败局对手编号> --retest-loss
+python -X utf8 semifinal_bot/tools/site_ops.py retest-order --round-five-first
+uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/site_ops.py challenge <候选提交编号> <败局对手编号> --retest-loss --round-five-first
 uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/loss_retests.py
 uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/loss_retests.py <已结算比赛编号> --submission <实际锁定提交编号>
 ```

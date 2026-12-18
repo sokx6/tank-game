@@ -58,7 +58,11 @@ def main() -> None:
          and (path / "submission.json").is_file()),
         key=lambda version: int(version[1:]),
     )
+    # Keep the most recent numbered release as the default. latest is an
+    # explicit local build target, never the submission used by the uploader.
     versions = parser.parse_args().versions or available[-1:]
+    if (ROOT / "latest" / "submission.json").is_file():
+        available.append("latest")
     if not versions or any(version not in available for version in versions):
         parser.error("available versions: " + ", ".join(available))
     for version in versions:

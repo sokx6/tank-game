@@ -13,6 +13,10 @@ SOURCE_SUFFIXES = {".cpp", ".cc", ".cxx", ".hpp", ".h"}
 BOT_ROOT = Path(__file__).resolve().parents[1]
 
 
+def version_name(name: str) -> bool:
+    return bool(re.fullmatch(r"v[0-9]+|latest", name))
+
+
 def strategy_data_file(version: Path, name: str) -> Path:
     """Locate a data header in current and legacy version layouts."""
     if Path(name).name != name or not name.endswith(".hpp"):
@@ -44,8 +48,10 @@ def relocate_manifest(manifest: dict, old: str, new: str) -> dict:
 
 def copy_version(source: Path, target: Path, *, exist_ok: bool = False) -> None:
     """Copy a version and rewrite its manifest and versioned include guards."""
-    if not re.fullmatch(r"v\d+", source.name) or not re.fullmatch(r"v\d+", target.name):
-        raise ValueError("Versions must be named v followed by a number")
+    if not version_name(source.name) or not version_name(target.name):
+        raise ValueError("Expected latest or v followed by a number")
+    if "latest" in (source.name, target.name) and exist_ok:
+        raise ValueError("Cannot overwrite latest or an existing snapshot")
     if source.resolve() == target.resolve():
         raise ValueError("Source and target versions must differ")
     manifest = json.loads((source / "submission.json").read_text(encoding="utf-8"))
@@ -86,16 +92,39 @@ def changed_sources(first: Path, second: Path, *, exclude: set[str] | None = Non
     return sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
 
 
+def snapshot_latest(root: Path) -> Path:
+    """Save exactly the next version without modifying the working tree in latest."""
+    versions = [int(p.name[1:]) for p in root.iterdir()
+                if p.is_dir() and re.fullmatch(r"v[0-9]+", p.name)]
+    if not versions or not (root / "latest" / "submission.json").is_file():
+        raise ValueError("Initialize latest from a completed baseline tournament first")
+    previous = root / f"v{max(versions)}"
+    if not (previous / "submission.json").is_file():
+        raise ValueError(f"Unfinished snapshot: {previous}")
+    if not changed_sources(previous, root / "latest"):
+        raise ValueError("No strategy changes since the previous snapshot")
+    destination = root / f"v{max(versions)+1}"
+    copy_version(root / "latest", destination)
+    return destination
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=BOT_ROOT, help="Directory containing version folders")
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("snapshot", help="Preserve latest as the next numbered version")
     copy_parser = commands.add_parser("copy", help="Create a new version without overwriting an existing one")
     copy_parser.add_argument("source", help="Existing version, for example v99")
     copy_parser.add_argument("target", help="New version, for example v100")
     args = parser.parse_args()
-    if not re.fullmatch(r"v\d+", args.source) or not re.fullmatch(r"v\d+", args.target):
-        parser.error("Version names must be v followed by a number")
+    if args.command == "snapshot":
+        try:
+            print(snapshot_latest(args.root).name)
+        except (FileNotFoundError, FileExistsError, ValueError) as exc:
+            parser.error(str(exc))
+        return
+    if not version_name(args.source) or not version_name(args.target):
+        parser.error("Expected latest or v followed by a number")
     if args.source == args.target:
         parser.error("Source and target versions must differ")
     try:

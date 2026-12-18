@@ -64,12 +64,18 @@ def check_availability(state, team, defender):
         raise ChallengeBlocked("挑战仍在冷却中")
 
 
-def ranked_retests(board, team, series):
-    """Use daily Elo rank, independent of evidence order and the formal standings."""
-    pending = loss_retest_targets().keys() - qualified_opponents(series) - {team}
+def ranked_retests(board, team, series, *, round_five_first=False):
+    """Keep live Elo order inside each requested formal-loss priority group."""
+    targets = loss_retest_targets()
+    pending = targets.keys() - qualified_opponents(series) - {team}
     ranked = [row for row in board["rows"] if row["team_id"] in pending
               and type(row.get("rank")) is int and row["rank"] >= 1]
-    for row in sorted(ranked, key=lambda r: r["rank"]):
+    def order(row):
+        rank = targets[row["team_id"]].get("round5_loss_rank") if round_five_first else None
+        group = 2 if rank is None else 0 if rank <= 5 else 1
+        return group, row["rank"]
+
+    for row in sorted(ranked, key=order):
         try:
             check_availability(board["challenge"], team, row["team_id"])
         except ChallengeBlocked as exc:
@@ -78,11 +84,13 @@ def ranked_retests(board, team, series):
             yield row, None
 
 
-def check_selection(board, team, defender, *, goal_rank, retest_loss):
+def check_selection(board, team, defender, *, goal_rank, retest_loss, round_five_first=False):
+    if round_five_first and not retest_loss:
+        raise ChallengeBlocked("第五轮优先仅适用于 --retest-loss")
     own, rival = check_challenge(board, team, defender, goal_rank=goal_rank,
                                  retest_loss=retest_loss)
     if retest_loss:
-        order = ranked_retests(board, team, recorded_series())
+        order = ranked_retests(board, team, recorded_series(), round_five_first=round_five_first)
         first = next((row for row, reason in order if not reason), None)
         if first is None:
             raise ChallengeBlocked("暂无可挑战的未达标对手")
@@ -174,7 +182,24 @@ def restore_defense(session):
             save_daily_operation(state)
 
 
-def start_ranked(session, submission, defender, *, goal_rank=RANKED_TARGET, retest_loss=False):
+def verify_ranked_candidate(row):
+    """Check the server's actual archive before opening a temporary activation window."""
+    entry = row.get("entrypoint", "")
+    match = re.fullmatch(r"(v([0-9]+))/main\.cpp", entry)
+    if not match or int(match[2]) <= 421:
+        return  # Older submissions predate the historical tournament.
+    from compare_previous import BUILD, digest, require_win
+    package = BUILD / f"semifinal-{match[1]}.zip"
+    if not package.exists() or digest(package) != row.get("sha256"):
+        raise ChallengeBlocked("候选与本地已验证压缩包不符")
+    try:
+        require_win(package)
+    except (OSError, ValueError) as error:
+        raise ChallengeBlocked(str(error)) from error
+
+
+def start_ranked(session, submission, defender, *, goal_rank=RANKED_TARGET, retest_loss=False,
+                 round_five_first=False):
     """Temporarily select a candidate, enqueue ONCE, then restore V350.
 
     The platform freezes both submissions when it accepts the queue entry.
@@ -187,20 +212,21 @@ def start_ranked(session, submission, defender, *, goal_rank=RANKED_TARGET, rete
         ids = {row["id"] for row in rows}
         if submission not in ids or DEFENSE_SUBMISSION not in ids:
             raise ChallengeBlocked("候选或 V350 防守提交不在本队提交列表中")
+        verify_ranked_candidate(next(row for row in rows if row["id"] == submission))
         state = dict(candidate=submission, defender=defender, defense=DEFENSE_SUBMISSION,
                      started_at=time.time(), phase="checking", restored=False,
-                     retest_loss=retest_loss)
+                     retest_loss=retest_loss, round_five_first=round_five_first)
         save_daily_operation(state)
         try:
             # Reject busy/cooling targets before opening the temporary window.
             check_selection(get_json(session, STANDINGS), team, defender,
-                            goal_rank=goal_rank, retest_loss=retest_loss)
+                            goal_rank=goal_rank, retest_loss=retest_loss, round_five_first=round_five_first)
             state["phase"] = "activating"
             save_daily_operation(state)
             set_daily_submission(session, submission)
             # Recheck immediately before POST. Eligibility may have changed.
             own, rival = check_selection(get_json(session, STANDINGS), team, defender,
-                                        goal_rank=goal_rank, retest_loss=retest_loss)
+                                        goal_rank=goal_rank, retest_loss=retest_loss, round_five_first=round_five_first)
             state["phase"] = "sending"
             save_daily_operation(state)
             response = session.post(BASE + "/api/team/rehearsal/challenges",
@@ -283,7 +309,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("status", help="查询提交、练习房和邀请状态")
     commands.add_parser("rankings", help="查询日常积分榜、锁定队伍、挑战冷却和剩余额度")
-    commands.add_parser("retest-order", help="按日常 Elo 榜列出未达标的败局对手与可挑战状态，不发起挑战")
+    order = commands.add_parser("retest-order", help="按日常 Elo 榜列出未达标的败局对手与可挑战状态，不发起挑战")
     pve = commands.add_parser("pve", help="创建单局官方人机房，进房后由房主开始")
     pve.add_argument("submission", type=int)
     pve.add_argument("map", type=int, choices=range(10))
@@ -293,6 +319,9 @@ def main() -> None:
     ranked.add_argument("opponent", type=int)
     ranked.add_argument("--goal-rank", type=int, default=RANKED_TARGET, choices=range(1, RANKED_TARGET + 1))
     ranked.add_argument("--retest-loss", action="store_true", help="只复测日常榜排名最高且可挑战的未达标败局对手")
+    for command in (order, ranked):
+        command.add_argument("--round-five-first", action="store_true",
+                             help="优先第五轮前五中的败局对手，再选当轮其余败局队伍，组内按日常 Elo 排序")
     commands.add_parser("opponents", help="列出可邀请的队伍")
     room = commands.add_parser("room", help="查询指定复赛练习房的当前比分和记录")
     room.add_argument("code")
@@ -349,10 +378,13 @@ def main() -> None:
         quota = board["challenge"]["quota"]
         print(f"今日主动 {quota['used']}/{quota['limit']}，同队上限 {quota['pair_limit']}")
         selected = None
-        for row, reason in ranked_retests(board, team, recorded_series()):
+        targets = loss_retest_targets()
+        for row, reason in ranked_retests(board, team, recorded_series(), round_five_first=args.round_five_first):
             if not reason and selected is None:
                 selected = row["team_id"]
-            print(row["rank"], row["team_id"], row["name"], reason or "可挑战")
+            rank = targets[row["team_id"]].get("round5_loss_rank") if args.round_five_first else None
+            print(row["rank"], row["team_id"], row["name"], reason or "可挑战",
+                  f"第五轮第 {rank}" if rank else "")
         print("下一队", selected if selected is not None else "暂无")
         return
     if args.action == "room":
@@ -380,7 +412,8 @@ def main() -> None:
     elif args.action == "challenge":
         try:
             response, _, _ = start_ranked(session, args.submission, args.opponent,
-                                          goal_rank=args.goal_rank, retest_loss=args.retest_loss)
+                                          goal_rank=args.goal_rank, retest_loss=args.retest_loss,
+                                          round_five_first=args.round_five_first)
         except ChallengeBlocked as exc:
             raise SystemExit(str(exc)) from exc
         if not response.ok:

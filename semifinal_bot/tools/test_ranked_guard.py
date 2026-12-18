@@ -42,6 +42,19 @@ class RankedGuardTests(unittest.TestCase):
         self.assertEqual([(row["team_id"], reason) for row, reason in
                           ranked_retests(board, 80, series)], [(102, None), (128, None), (34, None)])
 
+    def test_round_five_priority_uses_daily_order_inside_each_group(self):
+        board = snapshot(12)
+        board["rows"].extend({"team_id": team, "rank": rank}
+                             for team, rank in [(104, 1), (128, 2), (64, 5), (102, 4), (48, 15)])
+        board["challenge"]["ready"].extend([104, 128, 64, 102, 48])
+        board["challenge"]["locked"] = [102]
+        history = [dict(opponent=34, submission=1678, passed=True),
+                   dict(opponent=64, submission=1606, passed=True)]
+        order = list(ranked_retests(board, 80, history, round_five_first=True))
+        self.assertEqual([row["team_id"] for row, _ in order], [102, 64, 48, 128, 104])
+        self.assertTrue(order[0][1])
+        self.assertIsNone(order[1][1])
+
     def test_highest_available_is_recomputed_after_lock_pair_quota_and_cooldown(self):
         board = snapshot(5)
         board["rows"].append({"team_id": 102, "rank": 1})

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import requests
 
 from site_ops import (BASE, DEFENSE_SUBMISSION, STANDINGS, SUBMISSIONS, ChallengeBlocked,
-                      restore_defense, set_daily_submission, start_ranked)
+                      restore_defense, set_daily_submission, start_ranked, verify_ranked_candidate)
 from test_ranked_guard import snapshot
 
 
@@ -100,6 +100,34 @@ class DailySubmissionTests(unittest.TestCase):
                 self.assertEqual(self.selected, DEFENSE_SUBMISSION)
                 self.assertTrue(self.journal()["restored"])
                 self.session.post.assert_not_called()
+
+    def test_verified_candidate_archive_is_required_before_switch(self):
+        import hashlib
+        package = self.control / "semifinal-v422.zip"
+        package.write_bytes(b"test")
+        row = dict(entrypoint="v422/main.cpp", sha256="not-the-uploaded-file")
+        with patch("compare_previous.BUILD", self.control), patch("compare_previous.require_win") as verify:
+            with self.assertRaises(ChallengeBlocked):
+                verify_ranked_candidate(row)
+            verify.assert_not_called()
+            row.update(sha256=hashlib.sha256(b"test").hexdigest())
+            verify_ranked_candidate(row)
+            verify.assert_called_once_with(package)
+            verify.side_effect = ValueError("未胜过")
+            with self.assertRaisesRegex(ChallengeBlocked, "未胜过"):
+                verify_ranked_candidate(row)
+
+    def test_round_five_selection_checked_twice_even_when_other_teams_rank_higher(self):
+        for board in self.boards:
+            board["rows"].append(dict(team_id=104, rank=1))
+            board["challenge"]["ready"].append(104)
+        self.boards[1]["rows"].append(dict(team_id=102, rank=3))
+        self.boards[1]["challenge"]["ready"].append(102)
+        with self.assertRaisesRegex(ChallengeBlocked, "102"):
+            start_ranked(self.session, 1700, 34, retest_loss=True, round_five_first=True)
+        self.assertIn(("PUT", 1700), self.events)
+        self.assertEqual(self.selected, DEFENSE_SUBMISSION)
+        self.session.post.assert_not_called()
 
     def test_rival_drops_to_sixth_during_activation(self):
         self.boards[1] = snapshot(6)

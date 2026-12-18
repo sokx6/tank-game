@@ -7,10 +7,49 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from versioning import changed_sources, copy_version, relocate_manifest, strategy_data_file
+from versioning import changed_sources, copy_version, relocate_manifest, snapshot_latest, strategy_data_file
 
 
 class VersioningTests(unittest.TestCase):
+    def test_snapshot_numbers_numerically_and_refuses_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(ValueError):
+                snapshot_latest(root)
+            for name in ("v99", "v421", "latest"):
+                directory = root / name
+                directory.mkdir()
+                (directory / "submission.json").write_text(json.dumps({"entrypoint": name + "/main.cpp"}))
+                (directory / "main.cpp").write_text("int first;")
+            with self.assertRaisesRegex(ValueError, "No strategy changes"):
+                snapshot_latest(root)
+            (root / "latest/main.cpp").write_text("int second;")
+            self.assertEqual(snapshot_latest(root), root / "v422")
+            self.assertEqual((root / "v422/main.cpp").read_text(), "int second;")
+            with self.assertRaisesRegex(ValueError, "No strategy changes"):
+                snapshot_latest(root)
+
+    def test_latest_and_snapshots_are_independent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, latest, snapshot = [Path(tmp) / name for name in ("v345", "latest", "v422")]
+            source.mkdir()
+            (source / "submission.json").write_text('{"entrypoint":"v345/main.cpp"}')
+            (source / "main.cpp").write_text("int original;")
+            copy_version(source, latest)
+            self.assertEqual(json.loads((latest / "submission.json").read_bytes())["entrypoint"], "latest/main.cpp")
+            (latest / "main.cpp").write_text("int candidate;")
+            copy_version(latest, snapshot)
+            (latest / "main.cpp").write_text("int next;")
+            self.assertEqual((source / "main.cpp").read_text(), "int original;")
+            self.assertEqual((snapshot / "main.cpp").read_text(), "int candidate;")
+            self.assertEqual(json.loads((snapshot / "submission.json").read_bytes())["entrypoint"], "v422/main.cpp")
+            with self.assertRaises(FileExistsError):
+                copy_version(latest, snapshot)
+            with self.assertRaises(ValueError):
+                copy_version(latest, snapshot, exist_ok=True)
+            with self.assertRaises(ValueError):
+                copy_version(source, latest, exist_ok=True)
+
     def test_multifile_copy_retargets_all_local_sources(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

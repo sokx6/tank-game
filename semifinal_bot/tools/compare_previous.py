@@ -1,9 +1,9 @@
 """Play all ten maps on both sides before publishing a semifinal candidate.
 
-    python semifinal_bot/tools/compare_previous.py v388
+    python semifinal_bot/tools/compare_previous.py v422
 
-The immediate predecessor decides whether the candidate passes. Baselines
-are reported separately. This tool never contacts the match server.
+The previous snapshot and the frozen V100..V421 champion each have to
+lose more games than they win. Count a shared opponent only once.
 """
 
 import argparse
@@ -15,6 +15,27 @@ from zipfile import ZipFile
 
 from build import BUILD, ROOT, build
 from local_tournament import MAPS, available_versions, configuration, digest, run_game
+
+
+def champion():
+    from local_native import source_fingerprint
+    path = ROOT / "baseline.json"
+    if not path.is_file():
+        raise ValueError("V100–V421 全量循环赛尚未选出基线")
+    data = json.loads(path.read_bytes())
+    row = data["winner"]
+    version = row["version"]
+    if (not re.fullmatch(r"v[1-9][0-9]*", version) or not 100 <= int(version[1:]) <= 421
+            or (data["first"], data["last"], data["maps"], data["games"]) != (100, 421, MAPS, 322*321*MAPS)
+            or row["games"] != 2*321*MAPS or row["maps"] != [2*321]*MAPS
+            or row["red_games"] != row["blue_games"] or row["red_games"] != 321*MAPS
+            or source_fingerprint(version) != data["source_sha256"]):
+        raise ValueError("最强基线记录不完整或源码已改变")
+    return version
+
+
+def required_opponents(candidate):
+    return list(dict.fromkeys([f"v{int(candidate[1:])-1}", champion()]))
 
 
 def record(games, candidate, opponent):
@@ -63,36 +84,41 @@ def require_win(archive):
     if not match:
         raise ValueError(f"无法确定候选版本 {entrypoint}")
     candidate = match[1]
-    previous = f"v{int(match[2])-1}"
     fingerprint = digest(archive)
     path = BUILD.parent / "comparisons" / f"{candidate}-{fingerprint}.json"
     if not path.is_file():
         raise ValueError(f"此包未对练，请先运行 python semifinal_bot/tools/compare_previous.py {candidate}")
     report = json.loads(path.read_bytes())
     versions = report["configuration"]["versions"]
+    opponents = required_opponents(candidate)
+    if versions != [candidate, *opponents] or len(report["results"]) != len(opponents):
+        raise ValueError("需要分别与上一版和最强基线完成十图换边对练")
     if (report["candidate"] != candidate or report["sha256"] != fingerprint
-            or versions[:2] != [candidate, previous]
             or not matches_source(candidate, archive)
-            or not matches_source(previous, BUILD / f"semifinal-{previous}.zip")
+            or not all(matches_source(v, BUILD / f"semifinal-{v}.zip") for v in opponents)
             or configuration(versions) != report["configuration"]):
         raise ValueError("源码、程序或对练环境已改变，请重新对练")
-    result = record(report["results"][0]["games"], candidate, previous)
-    if not result["passed"]:
-        raise ValueError(f"{candidate} 没有胜过 {previous}，请继续迭代")
-    return result
+    verified = {}
+    for opponent, games in zip(opponents, report["results"]):
+        result = record(games["games"], candidate, opponent)
+        if not result["passed"]:
+            raise ValueError(f"{candidate} 未胜过 {opponent}，请继续迭代")
+        verified[opponent] = result
+    return verified
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate")
-    parser.add_argument("--also", nargs="*", default=["v350", "v374"])
     parser.add_argument("--workers", type=int, default=min(12, os.cpu_count() or 1))
     args = parser.parse_args()
     candidate = args.candidate
     if not re.fullmatch(r"v[1-9][0-9]*", candidate):
-        parser.error("请指定候选版本，例如 v388")
-    previous = f"v{int(candidate[1:])-1}"
-    opponents = list(dict.fromkeys([previous, *args.also]))
+        parser.error("请指定候选版本，例如 v422")
+    try:
+        opponents = required_opponents(candidate)
+    except ValueError as exc:
+        parser.error(str(exc))
     versions = [candidate, *opponents]
     if candidate in opponents or not set(versions).issubset(available_versions()):
         parser.error("候选与历史目录必须存在，不能与自己对练")
@@ -121,8 +147,11 @@ def main():
                                       configuration=start, results=results),
                                  indent=2, ensure_ascii=False), encoding="utf-8")
     print(output)
-    if not results[0]["passed"]:
-        raise SystemExit(f"{candidate} 没有胜过 {previous}，请继续迭代")
+    try:
+        require_win(package)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    print(f"{candidate} 已分别胜过上一版和历史最强基线")
 
 
 if __name__ == "__main__":

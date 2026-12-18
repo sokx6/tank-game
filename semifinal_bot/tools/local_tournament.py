@@ -59,7 +59,11 @@ def digest(path: Path) -> str:
 
 
 def configuration(versions: list[str], backend: str = "process") -> dict:
-    paths = [MATCH, *sorted(ENGINE.glob("*.py")), *(BUILD / (v + ".exe") for v in versions)]
+    paths = [MATCH, *sorted(ENGINE.glob("*.py"))]
+    if backend == "native-batch":
+        paths.append(Path(__file__).with_name("batch_matches.py"))
+    else:
+        paths.extend(BUILD / (v + ".exe") for v in versions)
     missing = [str(path) for path in paths if not path.is_file()]
     if missing:
         raise FileNotFoundError("Missing engine or compiled version: " + ", ".join(missing))
@@ -70,7 +74,7 @@ def configuration(versions: list[str], backend: str = "process") -> dict:
         "maps": MAPS,
         "files": {str(path.relative_to(ROOT)): digest(path) for path in paths},
     }
-    if backend == "native":
+    if backend in ("native", "native-batch"):
         from local_native import NATIVE, source_fingerprint
         config["backend"] = backend
         config["native_sources"] = {version: source_fingerprint(version) for version in versions}
@@ -165,11 +169,20 @@ def connect_db(path: Path, config: dict) -> sqlite3.Connection:
 
 def standings(connection: sqlite3.Connection, versions: list[str], *, exclude_map: int | None = None) -> list[dict]:
     """Rank the selected pool using only matches between pool members."""
-    table = {v: {"version": v, "games": 0, "wins": 0, "draws": 0, "losses": 0,
+    table = empty_table(versions)
+    update_table(table, connection.execute(
+        "SELECT red,blue,map_index,winner,red_hp,blue_hp,ticks FROM games"), exclude_map)
+    return ranked_table(table)
+
+
+def empty_table(versions):
+    return {v: {"version": v, "games": 0, "wins": 0, "draws": 0, "losses": 0,
                  "points": 0.0, "tower_difference": 0.0, "win_ticks": 0,
                  "red_games": 0, "blue_games": 0, "maps": [0] * MAPS} for v in versions}
-    for red, blue, map_index, winner, red_hp, blue_hp, ticks in connection.execute(
-            "SELECT red,blue,map_index,winner,red_hp,blue_hp,ticks FROM games"):
+
+
+def update_table(table, games, exclude_map=None):
+    for red, blue, map_index, winner, red_hp, blue_hp, ticks in games:
         if red not in table or blue not in table or map_index == exclude_map:
             continue
         for side, name, own, other in ((0, red, red_hp, blue_hp), (1, blue, blue_hp, red_hp)):
@@ -187,6 +200,9 @@ def standings(connection: sqlite3.Connection, versions: list[str], *, exclude_ma
                 row["win_ticks"] += ticks
             else:
                 row["losses"] += 1
+
+
+def ranked_table(table):
     for row in table.values():
         count = row["games"]
         row["point_rate"] = row["points"] / count if count else None
@@ -201,8 +217,8 @@ def standings(connection: sqlite3.Connection, versions: list[str], *, exclude_ma
 
 
 def write_status(directory: Path, connection: sqlite3.Connection, versions: list[str],
-                 target: int, started: float, session_start: int, state: str) -> None:
-    board = standings(connection, versions)
+                 target: int, started: float, session_start: int, state: str, *, table=None) -> None:
+    board = standings(connection, versions) if table is None else ranked_table(table)
     completed = sum(row["games"] for row in board) // 2
     elapsed = max(0.001, time.monotonic() - started)
     speed = (completed - session_start) / elapsed

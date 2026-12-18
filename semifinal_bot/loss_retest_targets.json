@@ -1,12 +1,14 @@
 {
-  "description": "前四轮正式测评及近期日常败局对手。前26队来自第4轮全部小局败局，另有第1轮输过的4队和日常输过的Zero。主动复测要求完整BO11以6比3或更好获胜，V350日常防守单列。",
+  "description": "前五轮正式测评及近期日常败局对手。第五轮输掉系列的队伍记录当轮名次。主动复测要求完整 BO11 以 6 比 3 或更好获胜，V350 日常防守另记。",
   "targets": [
     {
       "team_id": 34,
       "name": "卡了",
       "evidence": [
-        "e4-be4f56cda0498908b443cddefc3f3912"
-      ]
+        "e4-be4f56cda0498908b443cddefc3f3912",
+        "e5-8825eb6016aec17bf70816be34f35170"
+      ],
+      "round5_loss_rank": 2
     },
     {
       "team_id": 92,
@@ -22,15 +24,19 @@
         "e4-cce1b3fe2e33a68c8696da9f49f76b1b",
         "004bdb51ac8ae86eb7c1e0f3d6dfbcb2",
         "06d1ffc161b7d30ca8430a0a5d647c8b",
-        "31d665f8e4b610b712da57349ed7f492"
-      ]
+        "31d665f8e4b610b712da57349ed7f492",
+        "e5-4eba8c442ca66c0a789a5c9cfdf8e3b2"
+      ],
+      "round5_loss_rank": 3
     },
     {
       "team_id": 128,
       "name": "pipi",
       "evidence": [
-        "e4-f5eda3690a5b076958f7313da39435c7"
-      ]
+        "e4-f5eda3690a5b076958f7313da39435c7",
+        "e5-e11b5a6072fb31f92ffca3e4435b3c99"
+      ],
+      "round5_loss_rank": 6
     },
     {
       "team_id": 115,
@@ -50,8 +56,10 @@
       "team_id": 114,
       "name": "凡是吴神说的一点都队",
       "evidence": [
-        "e4-b5c5a33947557432ca8e542390e2e814"
-      ]
+        "e4-b5c5a33947557432ca8e542390e2e814",
+        "e5-6dff509d4f3f8761fd2898ecf60181f3"
+      ],
+      "round5_loss_rank": 13
     },
     {
       "team_id": 51,
@@ -79,31 +87,39 @@
       "name": "茶茶",
       "evidence": [
         "642e8597b21fb1e8c5530121b6ef385c",
-        "e4-67d4ac45ce4b33cf4d0089f23658f2c3"
-      ]
+        "e4-67d4ac45ce4b33cf4d0089f23658f2c3",
+        "e5-a425bee994768cbc70e666e7e5f78491"
+      ],
+      "round5_loss_rank": 1
     },
     {
       "team_id": 30,
       "name": "补药再刷咕咕嘎嘎长经验了QWQ",
       "evidence": [
         "95c55c931e665fcb05b5fbf01efcd807",
-        "e4-aca9e5e4258977f831687c985b4b2077"
-      ]
+        "e4-aca9e5e4258977f831687c985b4b2077",
+        "e5-1644a470544b529bcbdc7c32fafcf803"
+      ],
+      "round5_loss_rank": 8
     },
     {
       "team_id": 78,
       "name": "地面传奇种田酒鬼红莲",
       "evidence": [
         "fc2386050f7e339065455934a4104f7f",
-        "e4-945463d7cab7481314d758a208241ec1"
-      ]
+        "e4-945463d7cab7481314d758a208241ec1",
+        "e5-cf03ba00780f324d1b28a9617b492af3"
+      ],
+      "round5_loss_rank": 9
     },
     {
       "team_id": 37,
       "name": "你能做的岂止如此",
       "evidence": [
-        "e4-1cc6bf2c6d9805d4be90a2b5875d64aa"
-      ]
+        "e4-1cc6bf2c6d9805d4be90a2b5875d64aa",
+        "e5-9e5087592d600f2a51cd8667c437dfd0"
+      ],
+      "round5_loss_rank": 11
     },
     {
       "team_id": 65,
@@ -116,8 +132,10 @@
       "team_id": 48,
       "name": "姜同学的雷霆大坦克",
       "evidence": [
-        "e4-f5e0e85aebd304a9f648986a118b43cc"
-      ]
+        "e4-f5e0e85aebd304a9f648986a118b43cc",
+        "e5-3d2aa073de6b050e0393543bb193214a"
+      ],
+      "round5_loss_rank": 4
     },
     {
       "team_id": 85,
@@ -130,8 +148,10 @@
       "team_id": 120,
       "name": "一七陆起",
       "evidence": [
-        "e4-32ab5cb406f0320b543a62c1a932415b"
-      ]
+        "e4-32ab5cb406f0320b543a62c1a932415b",
+        "e5-b765b7bc84e4fa7aece07f043b41863b"
+      ],
+      "round5_loss_rank": 21
     },
     {
       "team_id": 44,
@@ -201,22 +221,32 @@
     {
       "team_id": 106,
       "name": "萝卜汉堡好吃捏",
-      "evidence": ["e1-eda817c2922b796fde06c4580c9888da"]
+      "evidence": [
+        "e1-eda817c2922b796fde06c4580c9888da",
+        "e5-781084e9b044e1a1fcc39f8acccd15c0"
+      ],
+      "round5_loss_rank": 24
     },
     {
       "team_id": 97,
       "name": "余音曾未散",
-      "evidence": ["e1-32842a27e45c0de90263262e260fd2a5"]
+      "evidence": [
+        "e1-32842a27e45c0de90263262e260fd2a5"
+      ]
     },
     {
       "team_id": 83,
       "name": "答不队",
-      "evidence": ["e1-3484edac22c7e86ae830ed8c672a3edb"]
+      "evidence": [
+        "e1-3484edac22c7e86ae830ed8c672a3edb"
+      ]
     },
     {
       "team_id": 59,
       "name": "成为一只平静的奶龙到底要流多少眼泪",
-      "evidence": ["e1-cf907bd241ae25003409639a3f82aa18"]
+      "evidence": [
+        "e1-cf907bd241ae25003409639a3f82aa18"
+      ]
     }
   ]
 }
