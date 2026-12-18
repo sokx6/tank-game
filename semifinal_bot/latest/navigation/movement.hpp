@@ -165,14 +165,21 @@ inline Vec Bot::movement(const Tank& tank, Vec waypoint, bool boost, const Tank*
     // but retain its predicted footprint for the rest of the rollout.
     const bool station_crossing = tank.role == "heavy" && field_name == u8"珞喻·雨夜车站" &&
         tower_distance < 19.5;
-    const bool narrow_pass = tank.role == "assault" &&
-        (field_name == u8"拓竹·双闸货站" || field_name == u8"青年园·月下回廊");
-    // In the parallel warehouse lanes the assault changes direction
-    // at the corner. Avoid projecting its escorts across the full lane.
-    const bool storage_turn = tank.role == "assault" && field_name == u8"拓竹·线材料仓";
-    const bool bridge_turn = tank.role == "heavy" && field_name == u8"云端·悬空平台";
-    const int collision_horizon = !enemies.empty() &&
-        (station_crossing || narrow_pass || storage_turn || bridge_turn) ? 3 : horizon;
+    // On the two-gate approach, the assault and the screening scout
+    // cross for longer than at a single bend. Check their continuing
+    // movement before committing to the same exit.
+    const bool gate_crossing = tank.role == "assault" && field_name == u8"拓竹·双闸货站";
+    const bool assault_turn = tank.role == "assault" &&
+        (field_name == u8"青年园·月下回廊" || field_name == u8"拓竹·线材料仓");
+    // On the red lake approach the scout must turn into the center
+    // before the mortar is isolated. Preserve the short projection
+    // through the bend, including the grass corridor interception.
+    const bool mortar_turn = tank.role == "heavy" && field_name == u8"云端·悬空平台";
+    const bool scout_turn = tank.role == "scout" &&
+        (field_name == u8"喻园·折线草廊" || (side == 0 && field_name == u8"东九·湖光"));
+    const bool tight_turn = station_crossing || assault_turn || mortar_turn || scout_turn;
+    const int collision_horizon = enemies.empty() ? horizon :
+        gate_crossing ? 5 : tight_turn ? 3 : horizon;
     // In the grass corridor a scout can follow a wounded heavy through
     // the whole approach. Price the next aimed shot before it is fired.
     const bool exposed_heavy = tank.role == "heavy" && field_name == u8"喻园·折线草廊" &&

@@ -404,7 +404,8 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
         // Retain the shot only if the approach is open and we can survive.
         const bool save_round = reserve_for_tower && tank.hp > 32 && !pinned &&
             !enemy_blocks_path(tank, waypoint) && nearest > 0.0 &&
-            (field_name == u8"青年园·月下回廊" || field_name == u8"拓竹·双闸货站");
+            (field_name == u8"青年园·月下回廊" || field_name == u8"拓竹·双闸货站" ||
+             (side == 1 && field_name == u8"东九·湖光"));
         const bool free_shot = !save_round && !tower_available && duel.total_damage > 0 && chosen &&
             !chosen->shielded && tank.reload <= 1 && nearest < 5.5;
         if (free_shot) {
