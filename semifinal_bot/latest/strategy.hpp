@@ -13,6 +13,7 @@
 #include "combat/cover_fire.hpp"
 #include "navigation/contact_navigation.hpp"
 #include "navigation/relief_lane.hpp"
+#include "coordination/mark_sieger.hpp"
 #include "core/actions.hpp"
 #include "siege/tower_schedule.hpp"
 #include "core/decision.hpp"

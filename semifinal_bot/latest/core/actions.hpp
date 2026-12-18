@@ -32,6 +32,7 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
             }
         }
     }
+    mark_sieger(tank, threat, cover_target, waypoint, phase_priority);
     const Tank* pursuer = threat ? nullptr : siege_pursuer(tank);
     const Tank* guard = threat ? nullptr : approaching_guard(tank);
     const Tank* pressure = guard ? guard : pursuer;
