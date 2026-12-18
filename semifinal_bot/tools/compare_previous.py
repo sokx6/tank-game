@@ -2,8 +2,9 @@
 
     python semifinal_bot/tools/compare_previous.py v422
 
-The previous snapshot and the frozen V100..V421 champion each have to
-lose more games than they win. Count a shared opponent only once.
+Each candidate must beat its predecessor and the certified champion.
+V441 and later use the V0..V440 champion once certified. Existing
+submissions retain the V100..V421 gate. Count a shared opponent only once.
 """
 
 import argparse
@@ -14,28 +15,44 @@ import re
 from zipfile import ZipFile
 
 from build import BUILD, ROOT, build
+from certify_league import LAST, NAME, fingerprint
 from local_tournament import MAPS, available_versions, configuration, digest, run_game
 
 
-def champion():
+def champion(candidate=None):
     from local_native import source_fingerprint
-    path = ROOT / "baseline.json"
+    path = ROOT / NAME
+    current = path.exists() if candidate is None else int(candidate[1:]) > LAST
+    if not current:
+        path = ROOT / "baseline.json"
     if not path.is_file():
-        raise ValueError("V100–V421 全量循环赛尚未选出基线")
+        raise ValueError("全量循环赛尚未选出基线，请先运行 certify_league.py" if current
+                         else "V100–V421 全量循环赛尚未选出基线")
+    first, last = (0, LAST) if current else (100, 421)
+    others = last - first
     data = json.loads(path.read_bytes())
+    if not isinstance(data, dict) or not isinstance(data.get("winner"), dict):
+        raise ValueError("最强基线格式无效")
+    if current and (data.pop("record_sha256", None) != fingerprint(data)
+                    or data.get("state") != "complete"
+                    or any(not re.fullmatch(r"[0-9a-f]{64}", str(data.get(key)))
+                           for key in ("configuration_sha256", "standings_sha256"))):
+        raise ValueError("全量基线认证记录不完整或已改变")
     row = data["winner"]
-    version = row["version"]
-    if (not re.fullmatch(r"v[1-9][0-9]*", version) or not 100 <= int(version[1:]) <= 421
-            or (data["first"], data["last"], data["maps"], data["games"]) != (100, 421, MAPS, 322*321*MAPS)
-            or row["games"] != 2*321*MAPS or row["maps"] != [2*321]*MAPS
-            or row["red_games"] != row["blue_games"] or row["red_games"] != 321*MAPS
-            or source_fingerprint(version) != data["source_sha256"]):
+    version = row.get("version")
+    if (not isinstance(version, str) or not re.fullmatch(r"v(0|[1-9][0-9]*)", version)
+            or not first <= int(version[1:]) <= last
+            or (data.get("first"), data.get("last"), data.get("maps"), data.get("games"))
+            != (first, last, MAPS, (others+1)*others*MAPS)
+            or row.get("games") != 2*others*MAPS or row.get("maps") != [2*others]*MAPS
+            or row.get("red_games") != others*MAPS or row.get("blue_games") != others*MAPS
+            or source_fingerprint(version) != data.get("source_sha256")):
         raise ValueError("最强基线记录不完整或源码已改变")
     return version
 
 
 def required_opponents(candidate):
-    return list(dict.fromkeys([f"v{int(candidate[1:])-1}", champion()]))
+    return list(dict.fromkeys([f"v{int(candidate[1:])-1}", champion(candidate)]))
 
 
 def record(games, candidate, opponent):
@@ -64,6 +81,8 @@ def matches_source(version, archive):
              if p.is_file() and p.name != "submission.json"}
     files.update({"submission.json": source / "submission.json",
                   "common/picojson.h": ROOT / "common/picojson.h"})
+    if version in {"v0", "v1"}:
+        files["common/bot.hpp"] = ROOT / "common/bot.hpp"
     with ZipFile(archive) as package:
         return (len(files) == len(package.namelist()) and set(files) == set(package.namelist())
                 and all(package.read(name) == path.read_bytes() for name, path in files.items()))
