@@ -486,6 +486,8 @@ class Bot {
     Vec line_up_grass_burst(const Tank& tank, Vec direction, bool boost) const;
     void cover_marked_ally(const Tank& tank, const Tank*& threat, const Tank*& cover_target,
                            Vec& waypoint, bool& phase_priority) const;
+    bool scout_cutoff(const Tank& scout, const Tank*& threat, const Tank*& cover,
+                      Vec& waypoint, bool& phase_priority) const;
     void mark_sieger(const Tank& tank, const Tank*& threat, const Tank*& cover_target,
                      Vec& waypoint, bool& phase_priority) const;
     Vec relief_lane(const Tank& tank, Vec drive, bool boost) const;

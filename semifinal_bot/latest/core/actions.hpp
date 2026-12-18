@@ -34,6 +34,7 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
     }
     mark_sieger(tank, threat, cover_target, waypoint, phase_priority);
     cover_marked_ally(tank, threat, cover_target, waypoint, phase_priority);
+    const bool cutting = scout_cutoff(tank, threat, cover_target, waypoint, phase_priority);
     const Tank* pursuer = threat ? nullptr : siege_pursuer(tank);
     const Tank* guard = threat ? nullptr : approaching_guard(tank);
     const Tank* pressure = guard ? guard : pursuer;
@@ -309,7 +310,7 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
         direction = line_up_grass_burst(tank,direction,boost);
     if (!threat && !pin && !staging && !waiting_gate)
         direction = clear_tangent(tank,direction,boost);
-    if (!threat && !cover_target && !waiting_gate && !staging && !recovering &&
+    if (!cutting && !threat && !cover_target && !waiting_gate && !staging && !recovering &&
         !tank.burst && !returning && contact_escape_tick != tick)
         direction = relief_lane(tank, direction, boost);
     if (close_duel_scout)

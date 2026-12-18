@@ -14,6 +14,7 @@
 #include "navigation/contact_navigation.hpp"
 #include "navigation/relief_lane.hpp"
 #include "coordination/mark_sieger.hpp"
+#include "coordination/scout_cutoff.hpp"
 #include "core/actions.hpp"
 #include "siege/tower_schedule.hpp"
 #include "core/decision.hpp"
