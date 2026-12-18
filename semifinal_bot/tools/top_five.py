@@ -14,11 +14,10 @@ from pathlib import Path
 import requests
 
 from build import BUILD, ROOT as BOT, build
-from compare_previous import require_win
 from learn_openings import book, export, observed_outcomes, revise
 from review_ranked import CACHE, review
 from series_report import OUTPUT, show
-from site_ops import (BASE, DEFENSE_SUBMISSION, RANKED_TARGET, STANDINGS, SUBMISSIONS, ChallengeBlocked, check_challenge,
+from site_ops import (BASE, publish_daily, RANKED_TARGET, STANDINGS, SUBMISSIONS, ChallengeBlocked, check_challenge,
                       connect, get_json, start_ranked, top_five_target)
 from versioning import copy_version
 
@@ -254,29 +253,13 @@ def activated(session, frozen):
 def publish(session, st, *, playing=None):
     name = st["candidate"]
     archive = BUILD / f"semifinal-{name}.zip"
-    require_win(archive)
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    active, rows = activated(session, st["official"])
-    entry = next((row for row in rows if row["sha256"] == digest), None)
-    if active["id"] != DEFENSE_SUBMISSION:
-        raise RuntimeError("Daily version changed externally")
-    if entry is None:
-        with archive.open("rb") as file:
-            result = session.post(BASE + SUBMISSIONS, timeout=60,
-                                  data={"version": f"zcy-semifinal-{name}-team-lanes",
-                                        "note": "根据日常 BO11 回放调整三车进场协作"},
-                                  files={"file": (archive.name, file, "application/zip")})
-        result.raise_for_status()
-        active, rows = activated(session, st["official"])
-        entry = next(r for r in rows if r["id"] == result.json()["id"])
-    if entry["sha256"] != digest or entry["entrypoint"] != name + "/main.cpp":
-        raise RuntimeError("Submission digest or entrypoint mismatch")
-    actual, _ = activated(session, st["official"])
-    if actual["id"] != DEFENSE_SUBMISSION:
-        raise RuntimeError("V350 daily defense changed externally")
+    entry = publish_daily(session, f"zcy-semifinal-{name}-team-lanes", archive,
+                          "根据日常 BO11 回放调整三车进场协作",
+                          expected_daily=st["submission"], official=st["official"])
+    digest = entry["sha256"]
     st.update(version=name, submission=entry["id"], candidate=None)
     log("candidate_uploaded", version=name, submission=entry["id"], sha256=digest, official=st["official"],
-        daily=DEFENSE_SUBMISSION)
+        daily=entry["id"])
     return True
 
 
@@ -305,13 +288,13 @@ def step(session, st):
         locked = st.setdefault("locked_versions", {})
         for m in finished:
             if m["finished_at"] > st["reviewed"]:
-                locked.setdefault(m["room"], dict(version="v350", submission=DEFENSE_SUBMISSION))
+                locked.setdefault(m["room"], dict(version=st["version"], submission=st["submission"]))
         current = state["current"]
         if current:
             if current.get("status") != "playing":
                 return 15
             st["incoming"] = code = current["code"]
-            locked.setdefault(code, dict(version="v350", submission=DEFENSE_SUBMISSION))
+            locked.setdefault(code, dict(version=st["version"], submission=st["submission"]))
             save(CONTROL / "state.json", st)
             return 0 if publish(session, st, playing=code) else 15
         save(CONTROL / "state.json", st)
@@ -330,7 +313,7 @@ def step(session, st):
             # cannot keep the old build for the entire evening.
             if own["rank"] > goal and st.get("candidate") and current.get("status") == "playing":
                 versions = st.setdefault("locked_versions", {})
-                versions.setdefault(code, dict(version="v350", submission=DEFENSE_SUBMISSION))
+                versions.setdefault(code, dict(version=st["version"], submission=st["submission"]))
                 save(CONTROL / "state.json", st)
                 publish(session, st, playing=code)
         return 30
@@ -374,7 +357,7 @@ def step(session, st):
         return 0 if publish(session, st) else 15
     if st.get("across_reset") and q["resets_at"] > st["reset"] and st["count"] < st["max_new"]:
         daily, _ = activated(session, st["official"])
-        if daily["id"] != DEFENSE_SUBMISSION:
+        if daily["id"] != st["submission"]:
             raise RuntimeError("Daily version was changed externally")
         st["reset"] = q["resets_at"]
         log("new_quota", used=q["used"], rank=own["rank"], submission=st["submission"])
@@ -387,7 +370,7 @@ def step(session, st):
     if not eligible:
         return 45
     daily, _ = activated(session, st["official"])
-    if daily["id"] != DEFENSE_SUBMISSION:
+    if daily["id"] != st["submission"]:
         raise RuntimeError("Daily version was changed externally")
     if (CONTROL / "stop").exists():
         return None
@@ -440,8 +423,8 @@ def main():
             team = get_json(session, "/api/me")["user"]["id"]
             rows = get_json(session, SUBMISSIONS)["rows"]
             daily, = [r for r in rows if r["practice_activated_at"]]
-            if daily["id"] != DEFENSE_SUBMISSION:
-                raise ValueError("V350 must remain the daily defense submission")
+            if daily["id"] != args.submission:
+                raise ValueError("Expected the selected daily submission")
             candidate, = [r for r in rows if r["id"] == args.submission]
             version = candidate["entrypoint"].split("/")[0]
             if not re.fullmatch(r"v\d+", version) or not (OUTPUT / f"{version}-lanes.json").is_file():

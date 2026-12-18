@@ -165,21 +165,28 @@ def recover_daily_operation(session):
         return
     state = json.loads(path.read_bytes())
     if not state.get("restored"):
-        set_daily_submission(session, DEFENSE_SUBMISSION)
+        rows = get_json(session, SUBMISSIONS)["rows"]
+        target = state.get("defense")
+        if target not in {row["id"] for row in rows}:
+            target = daily_submission(rows)
+        set_daily_submission(session, target)
         state.update(restored=True, restored_at=time.time(), recovered=True)
         save_daily_operation(state)
-        print(f"上次临时切换已恢复 V350 / {DEFENSE_SUBMISSION}，未重发挑战。", flush=True)
+        print(f"上次临时切换已恢复日常出战提交 {target}，未重发挑战。", flush=True)
 
 
 def restore_defense(session):
-    """Recover after an interrupted process without issuing a challenge."""
+    """Recover a pending temporary switch and otherwise preserve daily selection."""
     with daily_operation():
-        set_daily_submission(session, DEFENSE_SUBMISSION)
+        recover_daily_operation(session)
+        rows = get_json(session, SUBMISSIONS)["rows"]
+        selected = daily_submission(rows)
         path = DAILY_CONTROL / "last.json"
         if path.exists():
             state = json.loads(path.read_bytes())
-            state.update(restored=True, restored_at=time.time())
+            state.update(restored=True, restored_at=time.time(), defense=selected)
             save_daily_operation(state)
+        print(f"日常出战已核验保留提交 {selected}。", flush=True)
 
 
 def verify_ranked_candidate(row):
@@ -200,7 +207,7 @@ def verify_ranked_candidate(row):
 
 def start_ranked(session, submission, defender, *, goal_rank=RANKED_TARGET, retest_loss=False,
                  round_five_first=False):
-    """Temporarily select a candidate, enqueue ONCE, then restore V350.
+    """Temporarily select a candidate, enqueue ONCE, then restore prior daily selection.
 
     The platform freezes both submissions when it accepts the queue entry.
     A timeout may still have queued a BO11. Never retry the challenge POST.
@@ -209,11 +216,12 @@ def start_ranked(session, submission, defender, *, goal_rank=RANKED_TARGET, rete
         recover_daily_operation(session)
         team = get_json(session, "/api/me")["user"]["id"]
         rows = get_json(session, SUBMISSIONS)["rows"]
+        defense = daily_submission(rows)
         ids = {row["id"] for row in rows}
-        if submission not in ids or DEFENSE_SUBMISSION not in ids:
-            raise ChallengeBlocked("候选或 V350 防守提交不在本队提交列表中")
+        if submission not in ids or defense not in ids:
+            raise ChallengeBlocked("候选或当前日常出战提交不在本队提交列表中")
         verify_ranked_candidate(next(row for row in rows if row["id"] == submission))
-        state = dict(candidate=submission, defender=defender, defense=DEFENSE_SUBMISSION,
+        state = dict(candidate=submission, defender=defender, defense=defense,
                      started_at=time.time(), phase="checking", restored=False,
                      retest_loss=retest_loss, round_five_first=round_five_first)
         save_daily_operation(state)
@@ -233,7 +241,7 @@ def start_ranked(session, submission, defender, *, goal_rank=RANKED_TARGET, rete
                                     json={"defender": defender}, timeout=30)
             state.update(phase="queued" if response.ok else "rejected", http_status=response.status_code)
             if response.ok:
-                # Malformed JSON must not prevent the finally block restoring V350.
+                # Malformed JSON must not prevent the finally block restoring the prior daily selection.
                 state["reply"] = response.json()
             save_daily_operation(state)
             return response, own, rival
@@ -244,14 +252,14 @@ def start_ranked(session, submission, defender, *, goal_rank=RANKED_TARGET, rete
             if state["phase"] == "sending":
                 state["phase"] = "unconfirmed"
             try:
-                set_daily_submission(session, DEFENSE_SUBMISSION)
+                set_daily_submission(session, defense)
             except BaseException:
                 state["restored"] = False
                 save_daily_operation(state)
                 raise
             state.update(restored=True, restored_at=time.time())
             save_daily_operation(state)
-            print(f"日常出战已核验恢复 V350 / {DEFENSE_SUBMISSION}，正式测评版本未改动。", flush=True)
+            print(f"日常出战已核验恢复提交 {defense}，正式测评版本未改动。", flush=True)
 
 
 def connect() -> requests.Session:
@@ -304,6 +312,56 @@ def get_json(session: requests.Session, path: str):
     return response.json()
 
 
+def publish_daily(session, version, archive, note, *, expected_daily=None, official=None):
+    """Upload once, then match the server archive before changing daily play."""
+    from compare_previous import digest, require_win
+    from zipfile import ZipFile
+
+    require_win(archive)
+    fingerprint = digest(archive)
+    with ZipFile(archive) as package:
+        entry = json.loads(package.read("submission.json"))["entrypoint"]
+
+    def selections():
+        rows = get_json(session, SUBMISSIONS)["rows"]
+        return rows, sorted(r["id"] for r in rows if r.get("activated_at"))
+
+    with daily_operation():
+        recover_daily_operation(session)
+        rows, frozen = selections()
+        if official is not None and frozen != sorted(official):
+            raise RuntimeError("正式测评选择与预期不符")
+        old = daily_submission(rows)
+        matches = [r for r in rows if r["sha256"] == fingerprint]
+        if expected_daily is not None and old != expected_daily and not any(r["id"] == old for r in matches):
+            raise RuntimeError("日常出战已由其他操作者切换")
+        if not matches:
+            with archive.open("rb") as file:
+                result = request(session, "POST", SUBMISSIONS,
+                                 data={"version": version, "note": note},
+                                 files={"file": (archive.name, file, "application/zip")})
+            ident = result.json()["id"]
+            rows, current = selections()
+            if current != frozen:
+                raise RuntimeError("上传期间正式测评选择发生变化")
+            matches = [r for r in rows if r["id"] == ident]
+        if len(matches) != 1:
+            raise RuntimeError("无法唯一确定官网候选提交")
+        row = matches[0]
+        if (row["sha256"] != fingerprint or row["entrypoint"] != entry
+                or row.get("runtime_passed") == 0):
+            raise RuntimeError("官网候选包、入口或运行检查不符")
+        ident = row["id"]
+        if daily_submission(rows) not in (old, ident):
+            raise RuntimeError("上传期间日常出战发生变化")
+        if daily_submission(rows) != ident:
+            set_daily_submission(session, ident)
+        rows, current = selections()
+        if daily_submission(rows) != ident or current != frozen:
+            raise RuntimeError(f"请核查官网日常提交 {ident} 与正式测评选择")
+        return next(r for r in rows if r["id"] == ident)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -313,8 +371,8 @@ def main() -> None:
     pve = commands.add_parser("pve", help="创建单局官方人机房，进房后由房主开始")
     pve.add_argument("submission", type=int)
     pve.add_argument("map", type=int, choices=range(10))
-    commands.add_parser("restore-defense", help="恢复 V350 日常应战，不重复发起挑战")
-    ranked = commands.add_parser("challenge", help="临时切换候选发起一组挑战，入队后自动恢复 V350")
+    commands.add_parser("restore-defense", help="恢复未完成的临时切换，否则保留当前日常出战")
+    ranked = commands.add_parser("challenge", help="临时切换候选挑战一组，随后恢复原日常出战")
     ranked.add_argument("submission", type=int)
     ranked.add_argument("opponent", type=int)
     ranked.add_argument("--goal-rank", type=int, default=RANKED_TARGET, choices=range(1, RANKED_TARGET + 1))
@@ -326,7 +384,7 @@ def main() -> None:
     room = commands.add_parser("room", help="查询指定复赛练习房的当前比分和记录")
     room.add_argument("code")
 
-    upload = commands.add_parser("upload", help="上传策略 ZIP")
+    upload = commands.add_parser("upload", help="上传策略 ZIP，核对包后自动设为日常出战")
     upload.add_argument("version")
     upload.add_argument("file", type=Path)
 
@@ -350,13 +408,13 @@ def main() -> None:
         command.add_argument("code")
 
     args = parser.parse_args()
-    if args.action == "upload":
-        from compare_previous import require_win
-        require_win(args.file)
     session = connect()
+    if args.action == "upload":
+        row = publish_daily(session, args.version, args.file, "C++ 三车协同测试")
+        print(json.dumps(row, ensure_ascii=False))
+        return
     if args.action == "restore-defense":
         restore_defense(session)
-        print(f"日常出战已核验恢复 V350 / {DEFENSE_SUBMISSION}")
         return
     if args.action == "status":
         for path in (SUBMISSIONS, PRACTICE, PRACTICE + "/notifications"):
@@ -394,14 +452,7 @@ def main() -> None:
             raise SystemExit(f"未找到本队练习房 {args.code}")
         print(json.dumps(found, ensure_ascii=False))
         return
-    if args.action == "upload":
-        with args.file.open("rb") as archive:
-            response = request(
-                session, "POST", SUBMISSIONS,
-                data={"version": args.version, "note": "C++ 三车协同测试"},
-                files={"file": (args.file.name, archive, "application/zip")},
-            )
-    elif args.action in ("practice", "official"):
+    if args.action in ("practice", "official"):
         path = "/practice-active" if args.action == "practice" else "/active"
         response = request(session, "PUT", SUBMISSIONS + path, json={"submission_id": args.id})
     elif args.action == "pve":

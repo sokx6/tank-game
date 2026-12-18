@@ -6,7 +6,6 @@ from unittest.mock import Mock, patch
 
 from learn_openings import revise, route_history, track_record, traffic_cost
 from test_ranked_guard import snapshot
-from site_ops import DEFENSE_SUBMISSION
 from top_five import options, pending_review, series_history, step
 
 
@@ -28,7 +27,7 @@ class TopFiveTests(unittest.TestCase):
         self.assertEqual(st["reviewed"], 3)
         self.assertEqual(st["locked_versions"], {
             "first": dict(version="v215", submission=1135),
-            "second": dict(version="v350", submission=DEFENSE_SUBMISSION)})
+            "second": dict(version="v216", submission=1186)})
         save.assert_called_once()
         publish.assert_called_once_with(session, st)
         review.assert_not_called()
@@ -51,7 +50,7 @@ class TopFiveTests(unittest.TestCase):
         current["status"] = "playing"
         self.assertEqual(step(session, st), 0)
         self.assertEqual(st["incoming"], "live")
-        self.assertEqual(st["locked_versions"]["live"]["submission"], DEFENSE_SUBMISSION)
+        self.assertEqual(st["locked_versions"]["live"]["submission"], 1187)
         self.assertEqual(st["locked_versions"]["old"]["submission"], 1135)
         self.assertEqual(st["reviewed"], 3)
         save.assert_called_once()
@@ -74,7 +73,7 @@ class TopFiveTests(unittest.TestCase):
         publish.assert_not_called()
         room["status"] = "playing"
         self.assertEqual(step(session, st), 30)
-        self.assertEqual(st["locked_versions"]["other"], dict(version="v350", submission=DEFENSE_SUBMISSION))
+        self.assertEqual(st["locked_versions"]["other"], dict(version="v211", submission=1116))
         save.assert_called_once()
         publish.assert_called_once_with(session, st, playing="other")
         session.post.assert_not_called()
@@ -140,7 +139,7 @@ class TopFiveTests(unittest.TestCase):
         st = dict(reviewed=1, room=None, team=80, submission=900, official=[878], reset=10,
                   across_reset=True, max_new=5, count=2)
         get.side_effect = [{"rows": []}, board]
-        active.return_value = ({"id": DEFENSE_SUBMISSION}, [])
+        active.return_value = ({"id": 900}, [])
         session = Mock()
         self.assertEqual(step(session, st), 0)
         self.assertEqual((st["reset"],st["count"],st["max_new"]), (20, 2, 5))
@@ -221,7 +220,7 @@ class TopFiveTests(unittest.TestCase):
 
     @patch("top_five.log")
     @patch("top_five.start_ranked")
-    @patch("top_five.activated", return_value=({"id": DEFENSE_SUBMISSION}, []))
+    @patch("top_five.activated", return_value=({"id": 1228}, []))
     @patch("top_five.series_history")
     @patch("top_five.get_json")
     def test_explicit_first_place_goal_reaches_final_rank_check(self, get, history, active, start, log):

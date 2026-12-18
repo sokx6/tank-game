@@ -1,6 +1,8 @@
-"""Publishing leaves V350 on defense and archival never pushes to GitHub."""
+"""Publishing selects the verified daily entry and archival never pushes to GitHub."""
 
 import hashlib
+import json
+from zipfile import ZipFile
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,27 +14,43 @@ from site_ops import DEFENSE_SUBMISSION
 
 
 class PublishPolicyTests(unittest.TestCase):
-    def test_both_publishers_preserve_defense_for_new_and_existing_archives(self):
+    def test_both_publishers_select_candidate_for_new_and_existing_archives(self):
         for module in (iterate_ranked, top_five):
             for existing in (False, True):
                 with self.subTest(module=module.__name__, existing=existing), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
                     archive = root / "semifinal-v351.zip"
-                    archive.write_bytes(b"test archive")
+                    with ZipFile(archive, "w") as package:
+                        package.writestr("submission.json", json.dumps({"entrypoint":"v351/main.cpp"}))
                     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
                     defense = dict(id=DEFENSE_SUBMISSION, practice_activated_at=1,
                                    activated_at=1, sha256="old")
                     candidate = dict(id=1700, practice_activated_at=0, activated_at=0,
                                      sha256=digest, entrypoint="v351/main.cpp")
-                    before = [defense, candidate] if existing else [defense]
-                    after = [defense, candidate]
+                    rows = [defense, candidate] if existing else [defense]
                     state = dict(candidate="v351", submission=DEFENSE_SUBMISSION,
                                  official=[DEFENSE_SUBMISSION])
                     session = Mock()
-                    session.post.return_value.json.return_value = {"id": 1700}
-                    with patch.object(module, "BUILD", root), patch.object(module, "get_json") as get, \
-                            patch.object(module, "require_win") as check:
-                        get.side_effect = [{"rows": before}, {"rows": after}] + ([{"rows": after}] if not existing else [])
+
+                    def upload(method, url, **kwargs):
+                        self.assertEqual(method, "POST")
+                        self.assertTrue(url.endswith("/submissions"))
+                        rows.append(candidate)
+                        return Mock(ok=True, json=lambda: {"id": 1700})
+
+                    def activate(url, *, json, timeout):
+                        self.assertTrue(url.endswith("/practice-active"))
+                        self.assertEqual(json["submission_id"], 1700)
+                        defense["practice_activated_at"] = 0
+                        candidate["practice_activated_at"] = 1
+                        return Mock()
+
+                    session.request.side_effect = upload
+                    session.put.side_effect = activate
+                    with (patch.object(module, "BUILD", root),
+                          patch("site_ops.DAILY_CONTROL", root),
+                          patch("site_ops.get_json", return_value={"rows": rows}),
+                          patch("compare_previous.require_win") as check):
                         if module is top_five:
                             with patch.object(module, "log"):
                                 self.assertTrue(module.publish(session, state))
@@ -41,10 +59,10 @@ class PublishPolicyTests(unittest.TestCase):
                                 module.publish(state, session)
                     check.assert_called_once_with(archive)
                     self.assertEqual(state["submission"], 1700)
-                    session.put.assert_not_called()
-                    self.assertEqual(session.post.call_count, int(not existing))
-                    if not existing:
-                        self.assertTrue(session.post.call_args.args[0].endswith("/submissions"))
+                    session.put.assert_called_once()
+                    self.assertEqual(session.request.call_count, int(not existing))
+                    self.assertTrue(candidate["practice_activated_at"])
+                    self.assertTrue(defense["activated_at"])
 
     def test_winner_archive_commits_locally_without_pushing(self):
         subject = "Record v351 after ranked win in SAMPLE"

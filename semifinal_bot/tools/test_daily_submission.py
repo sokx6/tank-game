@@ -41,7 +41,7 @@ class DailySubmissionTests(unittest.TestCase):
         if path == SUBMISSIONS:
             return {"rows": [dict(id=ident, practice_activated_at=int(ident == self.selected),
                                   activated_at=int(ident == self.official))
-                             for ident in (DEFENSE_SUBMISSION, 1700, self.official)]}
+                             for ident in (DEFENSE_SUBMISSION, 1700, 1836, 1853, self.official)]}
         if path == STANDINGS:
             return self.boards.pop(0)
         raise AssertionError(path)
@@ -77,7 +77,21 @@ class DailySubmissionTests(unittest.TestCase):
         self.assertEqual(self.journal()["reply"]["code"], "SAMPLE")
         self.session.post.assert_called_once()
 
-    def test_authorized_retest_also_restores_v350(self):
+    def test_success_preserves_the_latest_selected_daily_version(self):
+        self.selected = 1853
+        start_ranked(self.session, 1700, 34)
+        self.assertEqual(self.selected, 1853)
+        self.assertEqual(self.journal()["defense"], 1853)
+        changes = [e for e in self.events if e[0] != "GET"]
+        self.assertEqual(changes, [("PUT", 1700), ("POST", 1700), ("PUT", 1853)])
+
+    def test_restore_without_pending_switch_keeps_latest_daily_version(self):
+        self.selected = 1853
+        restore_defense(self.session)
+        self.assertEqual(self.selected, 1853)
+        self.session.put.assert_not_called()
+
+    def test_authorized_retest_restores_selected_daily_version(self):
         self.boards = [snapshot(12),snapshot(12)]
         for board in self.boards:
             board["rows"][0]["rank"] = 4
@@ -215,18 +229,20 @@ class DailySubmissionTests(unittest.TestCase):
         self.session.post.assert_called_once()
 
     def test_next_attempt_recovers_interrupted_selection_before_checks(self):
-        previous = dict(candidate=1700, phase="unconfirmed", restored=False)
+        previous = dict(candidate=1700, phase="unconfirmed", restored=False,
+                        defense=DEFENSE_SUBMISSION)
         (self.control / "last.json").write_text(json.dumps(previous), encoding="utf-8")
         self.selected = 1700
         self.boards[0]["challenge"]["current"] = {"code": "previous"}
         with self.assertRaises(ChallengeBlocked):
             start_ranked(self.session, 1700, 34)
-        self.assertEqual(self.events[0], ("PUT", DEFENSE_SUBMISSION))
+        self.assertEqual(self.events[:2], [("GET", SUBMISSIONS), ("PUT", DEFENSE_SUBMISSION)])
         self.assertEqual(self.selected, DEFENSE_SUBMISSION)
         self.session.post.assert_not_called()
 
     def test_failed_recovery_preserves_previous_receipt_and_blocks_new_post(self):
-        previous = dict(candidate=1700, phase="queued", restored=False, reply={"code": "old"})
+        previous = dict(candidate=1700, phase="queued", restored=False,
+                        defense=DEFENSE_SUBMISSION, reply={"code": "old"})
         (self.control / "last.json").write_text(json.dumps(previous), encoding="utf-8")
         self.selected = 1700
         self.session.put.side_effect = requests.ConnectionError("offline")
