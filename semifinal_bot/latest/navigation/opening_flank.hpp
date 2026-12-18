@@ -95,15 +95,15 @@ inline bool Bot::scout_outer_shot(const Tank& scout, Vec& goal) {
 
 // Clear the first bottleneck on the side that spawns behind it.
 inline bool Bot::opening_flank(const Tank& tank, Vec& goal) const {
-    const bool garden = side == 1 && field_name == u8"青年园·月下回廊";
+    const bool gate = side == 1 && field_name == u8"拓竹·双闸货站";
+    const bool garden = field_name == u8"青年园·月下回廊";
     const bool bridge = field_name == u8"云端·悬空平台";
-    const bool grass = side == 1 && field_name == u8"喻园·折线草廊";
     const bool wire = field_name == u8"拓竹·线材料仓";
     const bool lake = field_name == u8"东九·湖光";
     const bool roof = field_name==u8"光谷·屋顶花园";
     const bool grove = field_name==u8"喻家山·梧桐道";
     const bool printer = field_name==u8"拓竹·打印工坊";
-    if (tank.role != "assault" || (!garden && !bridge && !grass && !wire && !lake && !roof && !grove && !printer) || tick > 111 || tank.hp <= 24 ||
+    if (tank.role != "assault" || (!gate && !garden && !bridge && !wire && !lake && !roof && !grove && !printer) || tick > 111 || tank.hp <= 24 ||
         assault_started_siege || towers[1-side].locks != 3 ||
         plan_tower_shot(tank.pos,false,true).impact) return false;
     const auto stalled = stalled_ticks.find(tank.id);
@@ -157,23 +157,40 @@ inline bool Bot::opening_flank(const Tank& tank, Vec& goal) const {
         };
         return follow(path);
     }
-    if (roof) {
-        // Stay on the spawn side of the void while the mortar takes the
-        // upper corridor. The scout has the inside of the first bend.
-        constexpr Vec path[] = {
-            {33.5,16.}, {31.2,16.22}, {28.4,16.4}, {26.72,18.05},
-            {25.93,19.55}, {21.45,19.46}, {19.45,19.35}, {18.4,18.50},
-            {16.5,18.25}, {14.15,18.18}, {12.55,16.89}, {12.5,16.34}
+    if (roof && tick <= 75) {
+        // Stay inside the southern rim while the scout crosses.
+        Vec path[] = {
+            {2.5,8.},{9.9,7.6},{12.9,7.02},{16.02,6.39},
+            {17.02,6.1},{19.37,5.53},{21.6,5.45},{24.49,5.53}
         };
+        for (Vec& q : path) q = {width - q.x, height - q.y};
         return follow(path);
     }
-    if (bridge && side==1) {
-        // Follow the lower bridge behind the mortar instead of
-        // fighting the far scout without a friendly gun in range.
-        constexpr Vec path[] = {
-            {33.5,8.},{30.68,9.14},{28.1,10.72},{27.52,14.54},
-            {25.58,15.32},{23.57,15.46},{22.46,17.48},{20.4,17.64},
-            {15.48,17.6},{13.5,17.56},{12.54,15.52},{10.39,15.43}
+    if (bridge && tick <= 48) {
+        // Cross the upper approach before the mortar reaches the lower choke.
+        Vec path[] = {
+            {2.5,8.0},{8.5,7.62},{10.3,8.50},{12.1,7.8},
+            {15.1,7.2},{17.48,7.32},{19.42,6.27},{22.46,6.5},
+            {25.3,6.42}
+        };
+        if (side == 1) for (Vec& q : path) q.x = width - q.x;
+        return follow(path);
+    }
+    if (gate) {
+        // Take the outer lane so the heavy can clear the central gate.
+        Vec path[] = {
+            {2.5,8.},{4.4,6.4},{6.6,5.3},{9.05,4.82},
+            {14.55,3.91},{17.6,3.6},{20.14,3.8},{22.5,4.42},
+            {24.48,4.44}
+        };
+        for (Vec& q : path) q.x = width - q.x;
+        return follow(path);
+    }
+    if (garden && side == 0) {
+        // Keep the runner north of the interception on the return bend.
+        Vec path[] = {
+            {2.5,8.},{9.8,8.38},{12.4,8.46},{14.47,8.43},
+            {16.36,8.42},{20.5,8.52},{23.25,8.5}
         };
         return follow(path);
     }
@@ -225,37 +242,14 @@ inline bool Bot::opening_flank(const Tank& tank, Vec& goal) const {
             };
             return follow(south);
         }
-        // The scout takes the inner edge of the upper corridor. Run
-        // outside it and cross above the partitions, leaving the lower
-        // approach to the mortar. Yield to immediate fire or a blocked gap.
-        // Keep level with the scout through the supply-side passage
-        // when an interceptor already occupies the outer corner.
-        if (tank.pos.x>14.2 && tank.pos.x<21.5 && tank.pos.y<7.8 &&
-            std::none_of(enemies.begin(),enemies.end(),[](const Tank& other) {
-                return other.role=="assault" && other.pos.y<9.;
-            })) {
-            for (const Tank& rival:enemies) {
-                if (rival.role!="scout" || rival.pos.y>7.25 ||
-                    rival.pos.x<tank.pos.x || rival.pos.x>tank.pos.x+6.5) continue;
-                constexpr Vec inside[]={{14.35,6.70},{18.4,7.44},{21.2,7.3},{23.2,6.6}};
-                if (follow(inside)) return true;
-            }
-        }
+        // Let navigation handle the spawn before joining the lower passage.
+        if (tick < 28) return false;
+        // Leave the upper interception to the scout.
         Vec path[] = {
-            {33.5,8.}, {29.5,7.15}, {26.75,6.85}, {21.5,6.52},
-            {20.40,6.48}, {19.5,5.24}, {18.,4.66}, {15.4,4.4},
-            {12.7,4.28}, {9.55,4.47}, {8.97,6.28}, {8.65,8.51}
-        };
-        for (Vec& point:path) point.x=width-point.x;
-        return follow(path);
-    }
-    if (grass) {
-        // Round the divider below the grass before the moving screen
-        // reaches the upper crossing. The southern edge looks past the
-        // corner at x=12 without passing through the single-file gap.
-        constexpr Vec path[] = {
-            {33.5,16.},{27.48,17.8},{26.7,17.94},{22.6,18.9},
-            {17.48,19.52},{15.58,19.5},{14.24,19.24},{12.33,17.49}
+            {2.5,8.},{2.58,10.53},{3.45,12.8},{4.45,13.94},
+            {6.46,15.54},{8.48,16.54},{13.54,17.5},{16.44,17.5},
+            {18.41,17.49},{19.74,17.49},{20.47,19.46},{25.6,19.39},
+            {27.5,18.54},{27.5,16.53}
         };
         return follow(path);
     }
@@ -270,14 +264,7 @@ inline bool Bot::opening_flank(const Tank& tank, Vec& goal) const {
         };
         return follow(path);
     }
-    // The opposing scout and assault can cover the whole upper bridge.
-    // Leave it to our shield, then cross on the inside behind the mortar.
-    constexpr Vec path[] = {
-        {2.5,8.},{5.32,9.14},{7.9,10.72},{8.48,14.54},{10.42,15.32},
-        {12.43,15.46},{13.54,17.48},{15.6,17.64},{20.52,17.6},
-        {22.5,17.56},{23.46,15.52},{25.61,15.43}
-    };
-    return follow(path);
+    return false;
 }
 
 // At the station's lower pass a scout coming down the inner edge
