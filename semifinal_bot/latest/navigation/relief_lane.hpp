@@ -7,6 +7,14 @@ namespace zcy {
 // Use position along the lane so an evasive move can skip a blocked
 // bend. Yield immediately to an open shot, close contact or incoming fire.
 inline Vec Bot::relief_lane(const Tank& tank, Vec drive, bool boost) const {
+    // A shot visible to another car need not interrupt this turn.
+    // Project the selected crossing for half a second before committing.
+    const bool bridge = field_name == u8"云端·悬空平台";
+    const bool gate = field_name == u8"拓竹·双闸货站";
+    const bool priority =
+        (tank.role == "assault" && (bridge || gate)) ||
+        (tank.role == "heavy" && side && (gate || field_name == u8"珞喻·雨夜车站")) ||
+        (tank.role == "scout" && !side && field_name == u8"东九·湖光");
     if (tick > 101 || tank.hp <= 32 || towers[1-side].locks != 3 ||
         incoming_mortar_targets(tank, 6) ||
         plan_tower_shot(tank.pos, tank.role == "heavy", true).impact) return drive;
@@ -25,13 +33,37 @@ inline Vec Bot::relief_lane(const Tank& tank, Vec drive, bool boost) const {
             if (gap < best) { best = gap; at = j; }
         }
         if (at < 0) return drive;
-        for (int j = std::min(at + 3, count - 1); j > at; --j) {
+        for (int j = std::min(at + (priority ? 5 : 3), count - 1); j > at; --j) {
             const Vec goal = point(path[j]);
             if (!clear_path(tank.pos, goal) || enemy_blocks_path(tank, goal)) continue;
+            if (priority) {
+                Vec cmd = (goal - tank.pos).unit();
+                double yaw = tank.heading;
+                Vec pos = tank.pos;
+                for (int t = 0; t < 5; ++t) {
+                    Vec next = drive_position(pos, drive_step(cmd, yaw, next_move_speed(tank, boost)));
+                    for (const Shot& shot : shots) {
+                        const Vec q = shot.pos + shot.dir * (1.2 * t);
+                        if (segment_distance(q - pos, q + shot.dir * 1.2 - next) < .6) return drive;
+                    }
+                    for (const auto* group : {&allies, &enemies})
+                        for (const Tank& other : *group)
+                            if (other.id != tank.id && segment_distance(pos-other.pos-other.velocity*t,
+                                next-other.pos-other.velocity*(t+1)) < .79) return drive;
+                    pos = next;
+                }
+                return cmd;
+            }
             return steer_flank(tank, goal, drive, boost);
         }
         return drive;
     };
+    if (gate && tank.role == "assault") {
+        constexpr Vec north[] = {{2.5,8.},{5.86,8.34},{8.7,8.93},{10.94,9.93},
+            {13.23,10.53},{14.77,9.65},{15.49,8.34},{15.52,6.65},{15.47,4.42},
+            {16.94,3.54},{19.5,3.56},{21.86,4.35},{25.58,4.5}};
+        return follow(north, false);
+    }
     if (field_name == u8"喻家山·梧桐道") {
         if (tank.role == "heavy") {
             constexpr Vec lane[] = {
@@ -89,18 +121,15 @@ inline Vec Bot::relief_lane(const Tank& tank, Vec drive, bool boost) const {
             return follow(lane, false);
         }
     }
-    if (field_name == u8"云端·悬空平台") {
-        if (tank.role == "assault") {
-            constexpr Vec lane[] = {
-                {2.50, 8.00}, {4.25, 7.93}, {5.87, 7.87}, {7.34, 7.81},
-                {8.68, 7.77}, {9.93, 7.72}, {11.18, 7.68}, {12.43, 7.64},
-                {13.62, 7.40}, {14.24, 7.02}, {14.96, 7.33}, {15.48, 8.42},
-                {15.34, 9.50}, {14.38, 10.04}, {13.80, 11.14}, {13.51, 12.35},
-                {13.22, 13.57}, {13.27, 14.78}, {14.17, 15.45}, {15.35, 15.74},
-                {16.11, 16.55}, {17.29, 16.93}
-            };
-            return follow(lane, false);
-        }
+    if (bridge && tank.role == "assault") {
+        constexpr Vec crossing[] = {
+            {2.50,8.0},{5.9,7.9},{8.7,7.8},{11.2,7.7},{13.64,7.38},
+            {14.48,7.27},{15.36,8.36},{14.44,9.78},{13.36,11.38},
+            {13.18,13.42},{13.54,15.46},{15.6,16.08},{17.5,16.55},{20.52,16.48}
+        };
+        return follow(crossing, false);
+    }
+    if (bridge) {
         if (tank.role == "heavy") {
             constexpr Vec lane[] = {
                 {2.50, 16.00}, {4.25, 15.92}, {5.87, 15.85}, {7.34, 15.78},
@@ -201,18 +230,7 @@ inline Vec Bot::relief_lane(const Tank& tank, Vec drive, bool boost) const {
             return follow(lane, true);
         }
     }
-    if (field_name == u8"拓竹·双闸货站") {
-        if (tank.role == "assault") {
-            constexpr Vec lane[] = {
-                {2.50, 8.00}, {4.25, 8.18}, {5.86, 8.34}, {7.32, 8.48},
-                {8.57, 8.92}, {9.71, 9.44}, {10.89, 9.85}, {12.06, 10.25},
-                {13.27, 10.48}, {13.56, 11.03}, {14.68, 10.74}, {15.13, 10.61},
-                {15.58, 10.24}, {15.58, 8.99}, {15.56, 7.74}, {15.55, 6.49},
-                {15.53, 5.24}, {15.41, 4.00}, {16.70, 3.58}, {17.95, 3.54},
-                {19.18, 3.65}
-            };
-            return follow(lane, false);
-        }
+    if (gate) {
         if (tank.role == "heavy" && side == 1) {
             constexpr Vec lane[] = {
                 {2.50, 16.00}, {4.25, 15.89}, {5.87, 15.79}, {7.34, 15.70},
