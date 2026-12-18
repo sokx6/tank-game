@@ -307,6 +307,9 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
         direction = line_up_grass_burst(tank,direction,boost);
     if (!threat && !pin && !staging && !waiting_gate)
         direction = clear_tangent(tank,direction,boost);
+    if (!threat && !cover_target && !waiting_gate && !staging && !recovering &&
+        !tank.burst && !returning && contact_escape_tick != tick)
+        direction = relief_lane(tank, direction, boost);
     if (close_duel_scout)
         direction = escape_visible_contact(tank, direction, boost, close_duel_scout);
     double heading = tank.heading;

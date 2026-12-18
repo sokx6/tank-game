@@ -484,6 +484,7 @@ class Bot {
     // that was delayed may still join the next corner even if its timing differs.
     bool team_approach(const Tank& tank, Vec& goal);
     Vec line_up_grass_burst(const Tank& tank, Vec direction, bool boost) const;
+    Vec relief_lane(const Tank& tank, Vec drive, bool boost) const;
     bool opening_flank(const Tank& tank, Vec& goal) const;
     Vec clear_mortar_pass(const Tank& tank, Vec drive, bool boost) const;
     Vec steer_flank(const Tank& tank, Vec goal, Vec drive, bool boost) const;
