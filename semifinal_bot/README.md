@@ -52,15 +52,17 @@ V362／1667 使用 `coordination/paired_gate.hpp` 让突击和重装分工拆除
 
 ## 正式测评回放
 
-在仓库根目录运行。第一条只查最新成绩。第二条下载指定轮次中输掉的系列，保留系列中所有小局。第三条按对手当轮名次筛选，不能与 `--losses` 同用。
+在仓库根目录运行。第一条只查最新成绩。第二条下载指定轮次中输掉的系列，保留系列中所有小局。需要完整检查本队输掉的每一小局，包括最终赢下系列时的败局，使用第三条。最后一条按对手当轮名次筛选，不能与败局选项同用。
 
 ```powershell
 python -X utf8 semifinal_bot/tools/review_evaluation.py
 python -X utf8 semifinal_bot/tools/review_evaluation.py --round 3 --losses
+python -X utf8 semifinal_bot/tools/review_evaluation.py --round 3 --all-losses
 python -X utf8 semifinal_bot/tools/review_evaluation.py --round 3 --ranks 1 6
+python -X utf8 semifinal_bot/tools/evaluation_losses.py --round 3 --markdown
 ```
 
-逐帧缓存位于 `.local/semifinal/review/`，统计结果保存在 `.local/semifinal/evaluation-reviews/`。塔差为本队减对手。朝塔开火按方向估计。接触时长为前 190 帧内本方突击和对方侦察均存活、间距不超过 1.35 格的帧数。
+逐帧缓存位于 `.local/semifinal/review/`，统计结果保存在 `.local/semifinal/evaluation-reviews/`。`evaluation_losses.py` 从官网结果索引和完整回放缓存生成逐场败局表，按系列结果分组。它会检查漏下载、帧缺失和回放比分不符。塔差为本队减对手。朝塔开火按方向估计。接触时长为前 190 帧内本方突击和对方侦察均存活、间距不超过 1.35 格的帧数。
 
 局部测试使用已下载的官方示例引擎。第二个脚本的完整回放用例依赖本队日常系列缓存，缺少回放时会标记跳过。
 

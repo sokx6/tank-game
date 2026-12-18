@@ -57,6 +57,8 @@ def main():
     parser.add_argument("--round", type=int, help="默认最新已公布轮次")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--losses", action="store_true", help="读取失利系列的所有小局")
+    group.add_argument("--all-losses", action="store_true",
+                       help="读取所有至少输过一局的系列，包含系列获胜后的败局")
     group.add_argument("--ranks", type=int, nargs="+", help="按对方当轮名次选择系列")
     args = parser.parse_args()
     with connect() as session:
@@ -70,7 +72,10 @@ def main():
         for row in data["rows"]:
             rank = row["opponent_rank"]
             print(rank, row["opponent"], row["outcome"], row["wins"], row["losses"], row["draws"], flush=True)
-            if not ((args.losses and row["outcome"] == "loss") or (args.ranks and rank in args.ranks)):
+            selected = ((args.losses and row["outcome"] == "loss") or
+                        (args.all_losses and row["losses"] > 0) or
+                        (args.ranks and rank in args.ranks))
+            if not selected:
                 continue
             if not row["can_watch"] or not row["games"]:
                 print("该系列暂无可见回放")
@@ -85,8 +90,9 @@ def main():
                 row["review"].append({"game": game, **summary})
                 print(" ", game, summary["map"], summary["margin"], summary["us"]["locks"],
                       summary["them"]["locks"], flush=True)
-    if args.ranks or args.losses:
-        tag = "losses" if args.losses else "-".join(map(str, args.ranks))
+    if args.ranks or args.losses or args.all_losses:
+        tag = "all-losses" if args.all_losses else (
+            "losses" if args.losses else "-".join(map(str, args.ranks)))
         folder = CACHE.parent / "evaluation-reviews"
         folder.mkdir(exist_ok=True, parents=True)
         path = folder / f"round-{number}-{tag}.json"

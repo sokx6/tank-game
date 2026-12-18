@@ -1,9 +1,14 @@
 """Exercise evaluation selection and side-specific statistics without the website."""
 
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from review_evaluation import results, summarize
+from review_evaluation import main, results, summarize
 
 
 def observation(tick, hp=100, winner=None):
@@ -52,6 +57,42 @@ class EvaluationTests(unittest.TestCase):
             get.side_effect = [board, {"name": "blue"}]
             with self.assertRaises(ValueError):
                 results(None, unavailable)
+
+    def test_all_losses_downloads_defeated_games_in_won_series(self):
+        losing = dict(opponent="top", opponent_rank=1, outcome="loss", wins=2,
+                      losses=6, draws=0, can_watch=True, replay="e5-" + "a"*32,
+                      games=list(range(1, 9)))
+        narrow_win = dict(opponent="rival", opponent_rank=2, outcome="win", wins=6,
+                          losses=4, draws=0, can_watch=True, replay="e5-" + "b"*32,
+                          games=list(range(1, 11)))
+        clean_win = dict(opponent="other", opponent_rank=3, outcome="win", wins=6,
+                         losses=0, draws=0, can_watch=True, replay="e5-" + "c"*32,
+                         games=list(range(1, 7)))
+        data = {"day": {"rank": 8}, "rows": [losing, narrow_win, clean_win]}
+        context = MagicMock()
+        context.__enter__.return_value = object()
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            argv = ["review_evaluation.py", "--round", "5", "--all-losses"]
+            with (patch.object(sys, "argv", argv), patch("review_evaluation.connect",
+                    return_value=context), patch("review_evaluation.results",
+                    return_value=({"name": "our team", "rank": 8}, {"round": 5, "locked_at": 0}, data)),
+                  patch("review_evaluation.CACHE", folder / "review"),
+                  patch("review_evaluation.load_game", return_value=[{"frame": {}}]) as load,
+                  patch("review_evaluation.summarize", return_value={"map": "arena", "margin": -1,
+                       "us": {"locks": []}, "them": {"locks": []}})):
+                main()
+            self.assertEqual(load.call_count, 18)
+            saved = json.loads((folder / "evaluation-reviews/round-5-all-losses.json").read_bytes())
+            self.assertEqual([row["opponent"] for row in saved["rows"]], ["top", "rival", "other"])
+            self.assertEqual([len(row["review"]) for row in saved["rows"][:2]], [8, 10])
+            self.assertNotIn("review", saved["rows"][2])
+
+    def test_loss_modes_are_exclusive_and_reject_unknown_selection(self):
+        with patch.object(sys, "argv", ["review_evaluation.py", "--round", "5",
+                                       "--all-losses", "--losses"]):
+            with self.assertRaises(SystemExit):
+                main()
 
 
 if __name__ == "__main__":
