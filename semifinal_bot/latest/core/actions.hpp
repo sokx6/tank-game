@@ -319,6 +319,8 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
         direction = attack_crossing(tank, direction, boost);
     if (tank.role == "assault" && !threat && !cover_target && !tank.burst)
         direction = run_shoulder(tank, direction, boost);
+    if (tank.role == "assault" && !threat && !cover_target)
+        direction = keep_lane(tank, direction, boost);
     double heading = tank.heading;
     Vec origin = drive_position(tank.pos, drive_step(direction, heading, next_move_speed(tank, boost)));
     for (const auto* group : {&allies, &enemies}) {

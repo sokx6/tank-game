@@ -239,4 +239,79 @@ inline Vec Bot::run_shoulder(const Tank& tank, Vec drive, bool boost) const {
     return best;
 }
 
+// Use the open side of the approach to get past the scout. Check for
+// a tower shot half way through the turn as well as at the end.
+// A car that has not changed course in four ticks may still stop at
+// the corner, so don't extrapolate through it for the entire rollout.
+inline Vec Bot::keep_lane(const Tank& tank, Vec drive, bool boost) const {
+    const Tower& tower = towers[1-side];
+    if (tick < 28 || tick > 205 || !tower.locks) return drive;
+    struct Turn { double radius; int steps; double sight; double flank; };
+    const auto route = [&]() -> Turn {
+        if (!side) {
+            if (field_name == u8"喻家山·梧桐道" || field_name == u8"拓竹·线材料仓" ||
+                field_name == u8"喻园·折线草廊") return {7.5, 7, 2., 1.};
+            if (field_name == u8"青年园·月下回廊" || field_name == u8"拓竹·打印工坊")
+                return {7.5, 12, 2., -1.};
+            if (field_name == u8"东九·湖光") return {7.5, 12, 5., 1.};
+            if (field_name == u8"光谷·屋顶花园") return {4.4, 12, 2., 1.};
+            if (field_name == u8"拓竹·双闸货站") return {4.4, 7, 5., -1.};
+        } else {
+            if (field_name == u8"拓竹·打印工坊") return {7.5, 7, 2., 1.};
+            if (field_name == u8"云端·悬空平台") return {4.4, 7, 5., 1.};
+            if (field_name == u8"拓竹·双闸货站" || field_name == u8"喻园·折线草廊")
+                return {7.5, 12, 2., -1.};
+        }
+        if (field_name == u8"珞喻·雨夜车站") return {7.5, 7, 2., -1.};
+        return {};
+    }();
+    if (!route.steps || incoming_mortar_targets(tank, 6) ||
+        plan_tower_shot(tank.pos, false, true).impact) return drive;
+    const Tank* guard = nullptr;
+    for (const Tank& foe : enemies)
+        if (foe.role == "scout" && distance(tank.pos, foe.pos) <= route.radius)
+            guard = &foe;
+    if (!guard) return drive;
+
+    const Vec forward = (tower.pos - tank.pos).unit();
+    const Vec tangent{-forward.y, forward.x};
+    const double initial = distance(tower.pos, tank.pos);
+    const double speed = next_move_speed(tank, boost);
+    const auto score = [&](Vec cmd) {
+        double yaw = tank.heading;
+        Vec pos = tank.pos;
+        double danger = 0., lane = 0., room = 4.;
+        for (int t = 0; t < route.steps; ++t) {
+            const Vec next = drive_position(pos, drive_step(cmd, yaw, speed));
+            for (const Shot& bullet : shots) {
+                const Vec b = bullet.pos + bullet.dir * (1.2*t);
+                if (segment_distance(b-pos, b+bullet.dir*1.2-next) < .6) danger += 28.;
+            }
+            for (const auto* cars : {&allies, &enemies}) {
+                for (const Tank& other : *cars) {
+                    if (other.id == tank.id) continue;
+                    const Vec center = other.pos + other.velocity * std::min(t, 4);
+                    const Vec motion = t < 4 ? other.velocity : Vec{};
+                    const double gap = segment_distance(pos-center, next-center-motion);
+                    if (gap < .77) danger += 4.;
+                    if (other.id == guard->id && t >= 2) room = std::min(room, gap);
+                }
+            }
+            pos = next;
+            if ((t == route.steps/2 || t == route.steps-1) && plan_tower_shot(pos,false,true).impact)
+                lane += route.sight;
+        }
+        const double flank = dot(tangent, pos-tank.pos) * route.flank;
+        return 2.4*(initial-distance(tower.pos,pos)) + lane - danger + room*.8 + flank*1.65;
+    };
+    Vec best = drive;
+    double value = score(best) + .3;
+    for (int i = -6; i <= 6; ++i) {
+        const Vec cmd = forward * std::cos(i*PI/12) + tangent * std::sin(i*PI/12);
+        const double v = score(cmd);
+        if (v > value) { value = v; best = cmd; }
+    }
+    return best;
+}
+
 }  // namespace zcy

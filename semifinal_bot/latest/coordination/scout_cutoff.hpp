@@ -44,6 +44,49 @@ inline bool Bot::scout_cutoff(const Tank& scout, const Tank*& threat, const Tank
         }
         return false;
     };
+    // Intercept from a shoulder of the runner. On a shared approach,
+    // reach the pursuer before it can pin our assault against a corner.
+    if (tick >= 34) {
+        const bool bridge = !side && field_name == u8"云端·悬空平台";
+        const bool wire = side && field_name == u8"拓竹·线材料仓";
+        const bool rooftop = side && field_name == u8"光谷·屋顶花园";
+        const bool screen = bridge || rooftop || wire;
+        if (screen) {
+            for (const Tank& hunter : enemies) {
+                if (hunter.role != "scout" || distance(hunter.pos, scout.pos) > 12.) continue;
+                for (const Tank& mate : allies) {
+                    if (mate.role != "assault" || distance(hunter.pos, mate.pos) > 6.) continue;
+                    const Vec lead = hunter.pos + hunter.velocity * 4.;
+                    Vec goal = lead + (lead-mate.pos).unit() * .88;
+                    if (!clear_path(scout.pos, goal)) goal = hunter.pos;
+                    if (!clear_path(scout.pos, goal)) continue;
+                    threat = &hunter;
+                    waypoint = goal;
+                    phase_priority = false;
+                    cover = nullptr;
+                    return true;
+                }
+            }
+            if (wire) return false;
+        }
+        if (screen || (side && (field_name == u8"喻家山·梧桐道" || field_name == u8"东九·湖光"))) {
+            const double lead_ticks = rooftop ? 6. : 3.;
+            for (const Tank& foe : enemies) {
+                if (foe.role != "assault" || distance(scout.pos, foe.pos) > 12.) continue;
+                const Vec lead = foe.pos + foe.velocity * lead_ticks;
+                const Vec aim = (towers[side].pos-lead).unit();
+                const Vec across{-aim.y, aim.x};
+                Vec goal = lead + aim*.5 - across;
+                if (!clear_path(scout.pos, goal)) goal = foe.pos;
+                if (!clear_path(scout.pos, goal)) continue;
+                threat = &foe;
+                waypoint = goal;
+                phase_priority = false;
+                cover = nullptr;
+                return true;
+            }
+        }
+    }
     if (side == 0 && field_name == u8"东九·湖光") return intercept(nullptr, false);
     if (side == 1 && field_name == u8"东九·湖光") return intercept(nullptr, false);
     if (side == 0 && field_name == u8"云端·悬空平台") {
