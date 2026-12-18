@@ -13,6 +13,7 @@
 #include "combat/cover_fire.hpp"
 #include "navigation/contact_navigation.hpp"
 #include "navigation/relief_lane.hpp"
+#include "navigation/attack_crossing.hpp"
 #include "coordination/mark_sieger.hpp"
 #include "coordination/scout_cutoff.hpp"
 #include "core/actions.hpp"
