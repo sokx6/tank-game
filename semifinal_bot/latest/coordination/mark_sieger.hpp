@@ -54,4 +54,44 @@ inline void Bot::mark_sieger(const Tank& tank, const Tank*& threat, const Tank*&
     }
 }
 
+// Move to the crossing before the scout can lock the runner against a wall.
+// On narrow approaches keep the mortar route free for the opening shot.
+inline void Bot::cover_marked_ally(const Tank& tank, const Tank*& threat, const Tank*& cover_target,
+                                   Vec& waypoint, bool& phase_priority) const {
+    if (tank.role == "scout" && tick > 28 && tank.hp > 24 &&
+        towers[1-side].hp > 45 && !incoming_mortar_targets(tank, 6)) {
+        const bool grove = field_name == u8"喻家山·梧桐道";
+        const bool lake = field_name == u8"东九·湖光";
+        const bool station = field_name == u8"珞喻·雨夜车站";
+        const bool cross = side && (field_name == u8"云端·悬空平台" ||
+            field_name == u8"拓竹·线材料仓" || field_name == u8"青年园·月下回廊");
+        const bool runner_only = (grove && !side) || (lake && side);
+        const bool close_cover = cross || (station && !side);
+        if (grove || cross || (side && (lake || field_name == u8"拓竹·打印工坊" ||
+            field_name == u8"喻园·折线草廊")) || (station && !side)) {
+            for (const Tank& hunter : enemies) {
+                if (hunter.role != "scout" || hunter.hp <= 0) continue;
+                const double gap = distance(tank.pos, hunter.pos);
+                if (gap > (runner_only ? 8. : 12.)) continue;
+                for (const Tank& mate : allies) {
+                    if (mate.role == "scout" || mate.hp <= 0 ||
+                        (runner_only && mate.role == "heavy")) continue;
+                    const Vec lead = hunter.pos + hunter.velocity * 4.;
+                    const Vec partner = mate.pos + mate.velocity * 4.;
+                    if (std::min(distance(lead, partner), distance(hunter.pos, mate.pos)) > 4.5)
+                        continue;
+                    Vec point = lead + (partner-lead).unit() * (close_cover ? .88 : -.88);
+                    if (!clear_path(tank.pos, point)) point = hunter.pos;
+                    if (!clear_path(tank.pos, point)) continue;
+                    threat = &hunter;
+                    cover_target = nullptr;
+                    phase_priority = false;
+                    waypoint = point;
+                    break;
+                }
+            }
+        }
+    }
+}
+
 }  // namespace zcy

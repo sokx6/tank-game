@@ -33,6 +33,7 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
         }
     }
     mark_sieger(tank, threat, cover_target, waypoint, phase_priority);
+    cover_marked_ally(tank, threat, cover_target, waypoint, phase_priority);
     const Tank* pursuer = threat ? nullptr : siege_pursuer(tank);
     const Tank* guard = threat ? nullptr : approaching_guard(tank);
     const Tank* pressure = guard ? guard : pursuer;
@@ -591,6 +592,31 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
         wait_for_scout_clearance(tank,origin,duel)) fire=false;
     if (fire && engage && !gate && !threat && !shot.impact && tank.role=="assault" &&
         save_corner_burst(tank,origin,duel)) fire=false;
+    bool counter_burst = false;
+    if (tank.role == "assault" && !threat && !gate && !tank.burst &&
+        !tower_available && tank.reload <= 4 && towers[1-side].hp > 32) {
+        // If a shot at the tower is impossible, turn during reload to
+        // meet the approaching scout before it can pin us in the bend.
+        const bool bridge = field_name == u8"云端·悬空平台";
+        const bool moon = field_name == u8"青年园·月下回廊";
+        const bool gate_lane = field_name == u8"拓竹·双闸货站";
+        const bool station = field_name == u8"珞喻·雨夜车站";
+        const bool rim = field_name == u8"拓竹·线材料仓" || field_name == u8"光谷·屋顶花园";
+        const bool grass = field_name == u8"喻园·折线草廊" && !side;
+        const bool far = bridge || grass || (side && (moon || rim)) || (!side && gate_lane);
+        const bool counter_lane = far || station || moon || gate_lane || rim;
+        if (counter_lane) for (const Tank& hunter : enemies) {
+            if (hunter.role != "scout" || hunter.hp <= 0 || hunter.shielded ||
+                distance(origin, hunter.pos) > (far ? 6. : 3.)) continue;
+            const DuelShot counter = duel_shot(tank, origin, hunter);
+            if (!counter.impact || counter.damage <= 0) continue;
+            target = counter.aim;
+            duel = counter;
+            engage = fire = true;
+            counter_burst = !side && (bridge || station);
+            break;
+        }
+    }
     const double aim = std::atan2(target.y - origin.y, target.x - origin.x);
     const bool can_release = tank.reload <= 1 &&
         std::abs(angle_difference(aim, tank.turret)) <= PI / 5 + 1e-5;
@@ -655,6 +681,7 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
             }
         }
     }
+    if (counter_burst) duel_burst = true;
     bool burst = tank.role == "assault" && tank.skill_ready && fire && tank.reload <= 1 &&
         (gate ? gate->hp > 24 : engage ? duel_burst : hp_until_lock > 16.0);
     if (burst && !gate && !engage && can_release && hold_for_unlock(tank,shot.impact))
