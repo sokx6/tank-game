@@ -64,6 +64,25 @@ inline bool Bot::scout_cutoff(const Tank& scout, const Tank*& threat, const Tank
     }
     if (side == 1 && field_name == u8"拓竹·双闸货站") return intercept(nullptr, false);
     if (side == 1 && field_name == u8"拓竹·打印工坊") return intercept(nullptr, false);
+    // The divider puts the hunter outside our direct line. Meet it on
+    // the far side so the returning assault can clear the shield pulse.
+    if (side == 0 && field_name == u8"拓竹·线材料仓" && tick >= 65) {
+        for (const Tank& hunter : enemies) {
+            if (hunter.role != "scout" || distance(scout.pos, hunter.pos) > 13.) continue;
+            for (const Tank& mate : allies) {
+                if (mate.role != "assault" || distance(mate.pos, hunter.pos) > 7.) continue;
+                const Vec lead = hunter.pos + hunter.velocity * 5.;
+                Vec point = lead + (lead - mate.pos).unit();
+                if (!clear_path(scout.pos, point)) point = hunter.pos;
+                if (!clear_path(scout.pos, point)) continue;
+                waypoint = point;
+                threat = &hunter;
+                phase_priority = false;
+                cover = nullptr;
+                return true;
+            }
+        }
+    }
     if (side == 1 && field_name == u8"拓竹·线材料仓") return intercept(nullptr, false);
     if (side == 0 && field_name == u8"珞喻·雨夜车站") return intercept(nullptr, false);
     if (side == 1 && field_name == u8"珞喻·雨夜车站") return intercept(nullptr, true);

@@ -171,4 +171,72 @@ inline Vec Bot::escape_visible_contact(const Tank& tank, Vec drive, bool boost,
     return best;
 }
 
+// On a head-on approach, steer past the marker before both hulls stop.
+// Compare a stationary opponent with one that keeps its current velocity.
+inline Vec Bot::run_shoulder(const Tank& tank, Vec drive, bool boost) const {
+    const Tower& tower = towers[1-side];
+    if (tick < 32 || tick > 218 || tower.locks < 1 || incoming_mortar_targets(tank, 7) ||
+        plan_tower_shot(tank.pos,false,true).impact) return drive;
+    // Start a wider turn on exposed approaches. On a narrow lane start
+    // closer to contact to avoid leaving the approach prematurely.
+    const bool bridge = field_name == u8"云端·悬空平台";
+    const bool roof = field_name == u8"光谷·屋顶花园";
+    const bool print = field_name == u8"拓竹·打印工坊";
+    const bool grass = field_name == u8"喻园·折线草廊";
+    const bool grove = field_name == u8"喻家山·梧桐道";
+    const bool lake = field_name == u8"东九·湖光";
+    const bool wire = field_name == u8"拓竹·线材料仓";
+    if ((side && (lake || grove || field_name == u8"拓竹·双闸货站" ||
+                  field_name == u8"珞喻·雨夜车站")) || (wire && !side) ||
+        field_name == u8"青年园·月下回廊") return drive;
+    const bool wide = lake || roof || (side && (print || wire));
+    const bool tight_turn = grass || (side && (bridge || print || wire));
+    const Tank* marker = nullptr;
+    for (const auto& foe : enemies) {
+        if (foe.role != "scout" || distance(tank.pos,foe.pos) > (wide ? 5.5 : 3.2) ||
+            !clear_shot(tank.pos,foe.pos)) continue;
+        marker = &foe;
+    }
+    if (!marker) return drive;
+    const double gap = distance(tank.pos,tower.pos);
+    const Vec toward = (tower.pos-tank.pos).unit();
+    const int horizon = tight_turn ? 6 : 9;
+    const auto evaluate = [&](Vec cmd) {
+        Vec pos = tank.pos;
+        double yaw = tank.heading;
+        double cost = 0.;
+        double clearance = 4.;
+        for (int t = 0; t < horizon; ++t) {
+            const Vec next = drive_position(pos,drive_step(cmd,yaw,next_move_speed(tank,boost)));
+            for (const Shot& shot : shots) {
+                Vec q = shot.pos + shot.dir*(t*1.2);
+                if (segment_distance(q-pos,q+shot.dir*1.2-next)<.6) cost += 24.;
+            }
+            for (const auto* group : {&allies,&enemies}) {
+                for (const auto& car : *group) {
+                    if (car.id == tank.id) continue;
+                    Vec start = car.pos + car.velocity * t;
+                    const double sep = std::min(segment_distance(pos-start,next-start-car.velocity),
+                                                segment_distance(pos-car.pos,next-car.pos));
+                    if (sep < .765) cost += 3.;
+                    if (car.id == marker->id && t >= 2) clearance = std::min(clearance,sep);
+                }
+            }
+            pos = next;
+        }
+        const double gain = gap-distance(pos,tower.pos);
+        const double lane = plan_tower_shot(pos,false,true).impact ? 3. : 0.;
+        return gain * 2. + lane + clearance*(grove ? .55 : 1.75) - cost;
+    };
+    Vec best = drive;
+    double score = evaluate(drive) + .35;
+    for (int i = -8; i <= 8; ++i) {
+        const double angle = i * PI / 12.;
+        const Vec cmd = toward * std::cos(angle) + Vec{-toward.y,toward.x} * std::sin(angle);
+        const double value = evaluate(cmd);
+        if (value > score) { best = cmd; score = value; }
+    }
+    return best;
+}
+
 }  // namespace zcy

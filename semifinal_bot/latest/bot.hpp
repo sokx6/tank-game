@@ -490,6 +490,7 @@ class Bot {
                       Vec& waypoint, bool& phase_priority) const;
     void mark_sieger(const Tank& tank, const Tank*& threat, const Tank*& cover_target,
                      Vec& waypoint, bool& phase_priority) const;
+    Vec run_shoulder(const Tank& tank, Vec drive, bool boost) const;
     Vec attack_crossing(const Tank& tank, Vec drive, bool boost) const;
     Vec relief_lane(const Tank& tank, Vec drive, bool boost) const;
     bool opening_flank(const Tank& tank, Vec& goal) const;
