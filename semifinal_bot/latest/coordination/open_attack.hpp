@@ -4,6 +4,60 @@
 
 namespace zcy {
 
+// The raised platform has two separate attack lanes. Take the open
+// one before a long chase can pull the scout back across the bridge.
+// In the grass corridor, break off only for a healthy moving runner
+// or when the heavy is within one scout hit of destruction.
+inline bool Bot::reinforce_siege(const Tank& scout, Vec& lane) {
+    const bool platform = field_name == u8"云端·悬空平台";
+    const bool corridor = field_name == u8"喻园·折线草廊";
+    const bool lake = field_name == u8"东九·湖光";
+    const bool gallery = field_name == u8"青年园·月下回廊";
+    if (!platform && !corridor && !lake && !gallery) return false;
+    const Tower& target = towers[1-side];
+    const Tower& home = towers[side];
+    const auto cancel = [&]() { reinforce_until = -1; return false; };
+    if (scout.hp <= 32 || incoming_mortar_targets(scout, 5)) return cancel();
+    const bool committed = tick < reinforce_until;
+    const bool has_lane = plan_tower_shot(scout.pos, false, true).impact;
+    if (!committed) {
+        if (tick < 55 || tick > 145 || target.locks < 2 ||
+            distance(scout.pos, target.pos) > 21. || has_lane) return false;
+        const bool needs_relief = std::none_of(allies.begin(), allies.end(), [&](const Tank& ally) {
+            return ally.role == "heavy" && (!corridor || ally.hp > 16);
+        });
+        if (!platform && !needs_relief) {
+            if (!corridor) return false;
+            const bool chasing = std::any_of(enemies.begin(), enemies.end(), [&](const Tank& foe) {
+                return foe.role == "assault" && foe.hp > 48 && distance(foe.pos, scout.pos) < 5. &&
+                    dot(foe.velocity, home.pos - foe.pos) > 0.;
+            });
+            const bool opening = target.hp == 300 && home.hp == 300 && !scout.shielded;
+            if (!chasing || (!opening && home.hp + 16 >= target.hp)) return false;
+        }
+    }
+    for (const Tank& foe : enemies) {
+        if (foe.shielded || foe.hp > 16 || scout.reload > 2 || distance(scout.pos, foe.pos) > 3.)
+            continue;
+        if (clear_shot(scout.pos, foe.pos) && !resource_blocks(scout.pos, foe.pos)) return cancel();
+    }
+    if (has_lane) {
+        lane = scout.pos;
+        reinforce_refresh = -1;
+    } else {
+        if (!committed || tick >= reinforce_refresh || distance(scout.pos, reinforce_bend) < .3 ||
+            !clear_path(scout.pos, reinforce_bend) || enemy_blocks_path(scout, reinforce_bend)) {
+            double eta = INF;
+            if (!first_firing_bend(scout, reinforce_bend, true, true, .8, &eta) ||
+                eta > 55) return cancel();
+            reinforce_refresh = tick + 12;
+        }
+        lane = reinforce_bend;
+    }
+    if (!committed) reinforce_until = tick + 55;
+    return true;
+}
+
 // If the other column is moving away, the scout can often reach a tower
 // lane before catching an attacker. Stay on that route across brief gaps
 // in shared vision. Keep the scout available for real close interceptions.

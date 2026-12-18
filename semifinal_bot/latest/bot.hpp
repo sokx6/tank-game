@@ -152,6 +152,9 @@ class Bot {
     } heavy_mark;
     ScoutCover press_heavy(const Tank& scout);
     int support_until = -1;
+    int reinforce_until = -1, reinforce_refresh = -1;
+    Vec reinforce_bend;
+    bool reinforce_siege(const Tank& scout, Vec& lane);
     bool join_open_attack(const Tank& scout, const Tank* runner, Vec& lane);
     ScoutCover close_on_wounded(const Tank& scout);
     int wounded_tick = -100;

@@ -160,6 +160,21 @@ inline Vec Bot::movement(const Tank& tank, Vec waypoint, bool boost, const Tank*
         double angle = 2 * PI * i / 16;
         candidates.push_back({std::cos(angle), std::sin(angle)});
     }
+    // At a gate or a sharp bend, a crossing vehicle rarely keeps its
+    // current velocity for seven ticks. Stop extrapolating after three
+    // but retain its predicted footprint for the rest of the rollout.
+    const bool station_crossing = tank.role == "heavy" && field_name == u8"珞喻·雨夜车站" &&
+        tower_distance < 19.5;
+    const bool narrow_pass = tank.role == "assault" &&
+        (field_name == u8"拓竹·双闸货站" || field_name == u8"青年园·月下回廊");
+    const int collision_horizon = !enemies.empty() && (station_crossing || narrow_pass) ? 3 : horizon;
+    // In the grass corridor a scout can follow a wounded heavy through
+    // the whole approach. Price the next aimed shot before it is fired.
+    const bool exposed_heavy = tank.role == "heavy" && field_name == u8"喻园·折线草廊" &&
+        tank.hp <= 76 && tower_distance < 19.5 && !enemies.empty();
+    // Keep some awareness at full health and reach full weight at 64 HP.
+    const double aimed_enemy_weight = tank.role == "assault" || exposed_heavy
+        ? clamp((104.0 - tank.hp) / 40.0, 0.30, 1.0) : 0.0;
     for (Vec candidate : candidates) {
         Vec pos = tank.pos;
         double heading = tank.heading;
@@ -171,12 +186,6 @@ inline Vec Bot::movement(const Tank& tank, Vec waypoint, bool boost, const Tank*
         bool turns_back = false;
         bool following_route = distance(candidate, desired) < 1e-6;
         bool reached_waypoint = false;
-        // Keep some awareness of an aligned, ready gun while healthy so a
-        // close approach does not ride directly into the firing lane. Increase
-        // the weight as health falls, reaching the old full-strength setting
-        // at 64 HP while preserving tower progress as the primary objective.
-        const double aimed_enemy_weight = tank.role == "assault"
-            ? clamp((104.0 - tank.hp) / 40.0, 0.30, 1.0) : 0.0;
         std::vector<double> aimed_enemy_risk(
             aimed_enemy_weight > 0.0 ? enemies.size() : 0, 0.0);
         double combat_strafe = 0;
@@ -196,10 +205,8 @@ inline Vec Bot::movement(const Tank& tank, Vec waypoint, bool boost, const Tank*
                 for (const std::vector<Tank>* group : {&allies, &enemies}) {
                     for (const Tank& other : *group) {
                         if (other.id == tank.id) continue;
-                        Vec other_before = other.pos + other.velocity * (step - 1);
-                        Vec other_after = other.pos + other.velocity * step;
-                        double before = distance(pos, other_before);
-                        double after = distance(next, other_after);
+                        const Vec other_before = other.pos + other.velocity * std::min(collision_horizon, step - 1);
+                        const Vec other_after = other.pos + other.velocity * std::min(collision_horizon, step);
                         double closest = segment_distance(pos - other_before, next - other_after);
                         // The engine cancels both translations on any swept
                         // overlap, even if the proposed endpoints are farther

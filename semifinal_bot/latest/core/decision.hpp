@@ -28,6 +28,10 @@ inline Json Bot::decide(const Json& message) {
     counterattack = false;
     for (const Tank& tank : allies) {
         if (tank.role != "scout") continue;
+        if (reinforce_siege(tank, scout_lane)) {
+            joining_volley = phase_priority = true;
+            break;
+        }
         chase=intercept_top_exit(tank);
         if (chase.target) break;
         // On the storage map the scout can still see the runner's
