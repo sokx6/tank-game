@@ -11,7 +11,7 @@ import time
 from batch_matches import run_block
 from local_native import build_native
 from local_tournament import (BOT, BUILD, MAPS, configuration, connect_db, empty_table,
-                              standings, update_table, write_status)
+                              publish_file, standings, update_table, write_status)
 from report_local_tournament import check_results, pool_summary, report
 from versioning import copy_version
 
@@ -152,7 +152,7 @@ def finish(db, directory, config):
     status = json.loads((directory / "status.json").read_bytes())
     status.update(state="complete", baseline=best, estimated_remaining_seconds=0)
     (directory / "status.tmp.json").write_text(json.dumps(status, indent=2), encoding="utf-8")
-    (directory / "status.tmp.json").replace(directory / "status.json")
+    publish_file(directory / "status.tmp.json", directory / "status.json")
 
 
 def finish_all(db, directory, config):
@@ -169,7 +169,7 @@ def finish_all(db, directory, config):
     (directory / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     status.update(state="complete", winner=best, estimated_remaining_seconds=0)
     (directory / "status.tmp.json").write_text(json.dumps(status, indent=2), encoding="utf-8")
-    (directory / "status.tmp.json").replace(directory / "status.json")
+    publish_file(directory / "status.tmp.json", directory / "status.json")
     print(f"冠军 {best.upper()}  {winner['wins']} 胜 {winner['draws']} 平 "
           f"{winner['losses']} 负  得分率 {winner['point_rate']:.2%}", flush=True)
     print(directory / "report.md", flush=True)

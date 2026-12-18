@@ -216,6 +216,22 @@ def ranked_table(table):
     ), reverse=True)
 
 
+def publish_file(temporary: Path, target: Path, *, required: bool = True) -> None:
+    """Readers on Windows can briefly deny replacement of a published file."""
+    for delay in (0, .02, .05, .1, .25, .5, 1., 2.):
+        if delay:
+            time.sleep(delay)
+        try:
+            temporary.replace(target)
+            return
+        except PermissionError as exc:
+            error = exc
+    if required:
+        raise error
+    print(f"Skipping busy {target.name} until the next progress update: {error}",
+          file=sys.stderr, flush=True)
+
+
 def write_status(directory: Path, connection: sqlite3.Connection, versions: list[str],
                  target: int, started: float, session_start: int, state: str, *, table=None) -> None:
     board = standings(connection, versions) if table is None else ranked_table(table)
@@ -234,13 +250,15 @@ def write_status(directory: Path, connection: sqlite3.Connection, versions: list
               "standings": board}
     temporary = directory / "status.tmp.json"
     temporary.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(directory / "status.json")
-    with (directory / "standings.csv").open("w", encoding="utf-8-sig", newline="") as stream:
+    publish_file(temporary, directory / "status.json", required=state not in ("running", "stopping"))
+    csv_temp = directory / "standings.tmp.csv"
+    with csv_temp.open("w", encoding="utf-8-sig", newline="") as stream:
         columns = ("version", "games", "wins", "draws", "losses", "points", "point_rate",
                    "average_tower_difference", "average_winning_ticks", "red_games", "blue_games")
         writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(board)
+    publish_file(csv_temp, directory / "standings.csv", required=False)
     top = ", ".join(f"{row['version']} {row['point_rate']:.1%} ({row['games']})"
                     for row in board[:5] if row["point_rate"] is not None)
     eta = status["estimated_remaining_seconds"]

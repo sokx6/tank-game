@@ -10,10 +10,37 @@ from unittest.mock import patch
 from batch_matches import actions, create, run_block
 from historical_league import VERSIONS, certified_winner, play, save_block, schedule
 from local_native import NATIVE, run_native_game
-from local_tournament import MAPS, connect_db, empty_table, ranked_table, standings
+from local_tournament import MAPS, connect_db, empty_table, publish_file, ranked_table, standings
 
 
 class LeagueTest(unittest.TestCase):
+    @patch("local_tournament.time.sleep")
+    def test_busy_status_does_not_abort_games(self, sleep):
+        with tempfile.TemporaryDirectory() as directory:
+            old = Path(directory) / "status.json"
+            new = Path(directory) / "status.tmp.json"
+            old.write_text("old")
+            new.write_text("next")
+            with patch.object(Path, "replace", side_effect=PermissionError("locked")), \
+                    patch("local_tournament.sys.stderr"):
+                publish_file(new, old, required=False)
+                self.assertEqual(old.read_text(), "old")
+                with self.assertRaises(PermissionError):
+                    publish_file(new, old)
+            replace = Path.replace
+            calls = 0
+            def briefly_locked(src, dst):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise PermissionError("busy")
+                return replace(src, dst)
+            with patch.object(Path, "replace", briefly_locked):
+                publish_file(new, old)
+            self.assertEqual(calls, 2)
+            self.assertEqual(old.read_text(), "next")
+            self.assertFalse(new.exists())
+
     def test_all_ordered_pairs_once_on_every_map(self):
         self.assertEqual(VERSIONS, [f"v{v}" for v in range(100, 422)])
         for versions, size in [(VERSIONS, 23), (VERSIONS[:8], 3), (VERSIONS[:7], 1)]:
