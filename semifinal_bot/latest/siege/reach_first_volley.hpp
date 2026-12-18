@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A heavy rounding an inside corner can alternate between two waypoints
 // just outside tower range. Check the actual hull turn and wall slide
 // through the first firing position while a scout holds the other lane.
@@ -59,5 +55,3 @@ inline Vec Bot::reach_first_volley(const Tank& tank, Vec drive, bool boost) {
     if (best < INF) reaching_volley = tick;
     return choice;
 }
-
-}  // namespace zcy

@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // At contact, driving into a head-on runner can stop both vehicles.
 // Detouring around it would open the lane to our tower. When it turns
 // away, follow its flank rather than spending a reload crossing its path.
@@ -73,5 +69,3 @@ inline ScoutCover Bot::pin_runner(const Tank& scout) {
     }
     return {};
 }
-
-}  // namespace zcy

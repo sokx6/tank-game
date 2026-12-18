@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // When a runner enters grass while already threatening our tower, the
 // direct entrance can end at the runner's hull. Use only the last visible
 // stride and our own stalled position to estimate the occupied edge.
@@ -105,5 +101,3 @@ inline bool Bot::clear_grass_edge(const Tank& scout, Vec& waypoint) {
     }
     return false;
 }
-
-}  // namespace zcy

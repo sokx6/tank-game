@@ -1,11 +1,7 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 inline TowerShot Bot::plan_tower_shot(Vec origin, bool heavy, bool check_units, int release,
-                      const Tank* launching, int planned_flight) const {
+                          const Tank* launching, int planned_flight) const {
     const Vec center = towers[1 - side].pos;
     const Vec offset = center - origin;
     const double gap = offset.length();
@@ -14,22 +10,6 @@ inline TowerShot Bot::plan_tower_shot(Vec origin, bool heavy, bool check_units, 
         double range = clamp(gap, 1.0, 9.0);
         Vec aim = origin + offset * (range / gap);
         int impact = 1 + std::max(5, int(std::ceil(range / 0.9)));
-        // A finishing splash need not travel all the way to the centre.
-        // Search in flight ticks. Use the longest legal reach in each
-        // bucket to retain damage, including a margin for rounding.
-        const Tower& target=towers[1-side];
-        const double required=target.hp-75.*target.locks;
-        if (launching && launching->reload<=1 && target.locks<3 &&
-            required>0. && required<=32. && impact>6) {
-            // A shield pulse pushes teammates off their lines. On the
-            // middle segments keep the paired volley for a one-tick gain.
-            const int gain=target.locks ? 2 : 1;
-            for (int at=std::max(6,target.shield);at<=impact-gain;++at) {
-                const double reach=.9*(at-1)-.002;
-                if (mortar_damage_at(gap-reach+.012)>=required)
-                    return {origin+offset*(reach/gap),at};
-            }
-        }
         // Keep full tower damage while also catching vehicles beside the tower.
         if (check_units && distance(aim, center) <= 0.5) {
             const Vec center_aim = aim;
@@ -71,51 +51,6 @@ inline TowerShot Bot::plan_tower_shot(Vec origin, bool heavy, bool check_units, 
     // the tower can start the reload one tick earlier without moving.
     const Tower& target = towers[1-side];
     const int desired = planned_flight ? planned_flight : target.shield;
-    // At a lock, a guard that stops on the centre ray can cost a whole
-    // reload. Check both the observed position and the projected crossing.
-    // Only refine actual launches, never the route planner's hypothetical shots.
-    const double remaining = target.hp - 75.*target.locks;
-    if (launching && check_units && !planned_flight && release==1 &&
-        launching->reload<=1 && target.shield==0 && target.locks<=1 && !enemies.empty() &&
-        remaining>0 && remaining<=(launching->role=="scout" ? 10. : 16.)) {
-        const auto clearance = [&](const TowerShot& option) {
-            if (!option.impact) return -INF;
-            const Vec ray=(option.aim-origin).unit();
-            if (std::abs(angle_difference(std::atan2(ray.y,ray.x),launching->turret))>PI/5)
-                return -INF;
-            const double across=dot(offset,Vec{-ray.y,ray.x});
-            const double entry=dot(offset,ray)-std::sqrt(std::max(0.,radius*radius-across*across));
-            const Vec start=origin+ray*muzzle, end=origin+ray*entry;
-            double space=1.;
-            for (const Tank& e:enemies) {
-                // At each bullet step a vehicle may have braked anywhere
-                // between its last observation and its extrapolated position.
-                const double along=dot(e.pos-start,ray);
-                if (along < -2.5 || along > entry+2.5) continue;
-                const int horizon=std::min(7,std::min(option.impact,
-                    std::max(1,int(std::ceil((along+1.8)/1.2)))));
-                for (int dt=0;dt<=horizon;++dt) {
-                    const Vec stop=e.pos+e.velocity*dt;
-                    space=std::min(space,segment_distance(start-stop,end-stop));
-                }
-            }
-            return space;
-        };
-        double best=clearance(direct);
-        if (best<.56) {
-            TowerShot safe;
-            for (double rim : {.32,.63,.9,1.12,1.25,1.32,1.34}) {
-                const double slope=rim/std::sqrt(gap*gap-rim*rim);
-                for (double sign : {-1.,1.}) {
-                    const auto option=trace(sign*slope,.025);
-                    if (!option.impact || (direct.impact && option.impact>direct.impact+1)) continue;
-                    const double score=clearance(option)-(direct.impact && option.impact>direct.impact ? .07 : 0.);
-                    if (score>best && score>=.47) { best=score; safe=option; }
-                }
-            }
-            if (safe.impact) return safe;
-        }
-    }
     if (launching && !target.locks && direct.impact && direct.impact < 10 &&
         desired == direct.impact+1 && launching->reload <= release &&
         !launching->burst && gap > 3.1 && launching->hp > 0) {
@@ -186,5 +121,3 @@ inline TowerShot Bot::plan_tower_shot(Vec origin, bool heavy, bool check_units, 
     }
     return {};
 }
-
-}  // namespace zcy

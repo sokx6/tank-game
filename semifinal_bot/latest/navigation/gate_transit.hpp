@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // With one panel left across a long wall, a heavy can reach the panel
 // before it can fire again. Waiting next to the opening can save the
 // entire trip around the wall. Do not count a blocked step as a new plan.
@@ -38,5 +34,3 @@ inline bool Bot::stage_gate(const Tank& tank, Vec& goal) {
     }
     return true;
 }
-
-}  // namespace zcy

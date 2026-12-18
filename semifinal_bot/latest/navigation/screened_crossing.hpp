@@ -1,14 +1,10 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A screen can steer us off a narrow crossing even when the route through
 // the next patch is open. Follow the demonstrated line into concealment
 // only while it is reachable ahead of the scout.
 inline Vec Bot::screened_crossing(const Tank& tank, Vec drive, bool boost) const {
-    if (!team_lane || tick > 110 || tick < 28 ||
+    if (!team_lane || tick > 110 || tick < 28 || tick < detour_until ||
         towers[1-side].locks < 3 || tank.burst || tank.hp <= 16 ||
         plan_tower_shot(tank.pos, false, true).impact) return drive;
     const Tank* scout = nullptr;
@@ -87,5 +83,3 @@ inline Vec Bot::screened_crossing(const Tank& tank, Vec drive, bool boost) const
     }
     return drive;
 }
-
-}  // namespace zcy

@@ -1,0 +1,38 @@
+{
+  "first": 0,
+  "last": 440,
+  "maps": 10,
+  "games": 1940400,
+  "state": "complete",
+  "winner": {
+    "version": "v300",
+    "games": 8800,
+    "wins": 6443,
+    "draws": 92,
+    "losses": 2265,
+    "points": 6489.0,
+    "tower_difference": 365287.15000000043,
+    "win_ticks": 1912748,
+    "red_games": 4400,
+    "blue_games": 4400,
+    "maps": [
+      880,
+      880,
+      880,
+      880,
+      880,
+      880,
+      880,
+      880,
+      880,
+      880
+    ],
+    "point_rate": 0.7373863636363637,
+    "average_tower_difference": 41.50990340909096,
+    "average_winning_ticks": 296.87226447307154
+  },
+  "source_sha256": "4d6fd2af37e00e8dc696b4ed7b750705c2e3a0427072cb0f0c205eb80162d133",
+  "configuration_sha256": "a7d68fc79a36bb555ff66273df4954a83402154728e6284ce2309485127bddf5",
+  "standings_sha256": "26e9603817e382732ac4b5720fbdb929e10fb9f441f5da7edd776ef0e69804f8",
+  "record_sha256": "2485064ddc7061ea804d0333f2e7f70140eac59c267ed789dc7772c758d5bb6d"
+}

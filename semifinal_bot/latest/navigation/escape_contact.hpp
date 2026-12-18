@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // The engine cancels both moves if the swept centres ever approach within
 // 0.76. A vehicle can point down an open lane yet never move when the scout
 // keeps driving into its side. Evaluate both a stationary and a closing mark.
@@ -74,5 +70,3 @@ inline Vec Bot::escape_contact(const Tank& tank, Vec preferred, bool boost) {
     if (!committed) memory = {tick + 5, selected};
     return selected;
 }
-
-}  // namespace zcy

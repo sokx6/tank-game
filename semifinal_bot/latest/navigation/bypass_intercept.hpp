@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // Check the other end of a wall before an incoming scout can pin us at
 // the near end. Commit only when both legs of the bypass are traversable.
 inline Vec Bot::bypass_intercept(const Tank& tank, Vec drive, bool boost) {
@@ -75,5 +71,3 @@ inline Vec Bot::bypass_intercept(const Tank& tank, Vec drive, bool boost) {
                 return drive;
     return delta.unit()*std::min(1.,10*delta.length()/next_move_speed(tank,boost));
 }
-
-}  // namespace zcy

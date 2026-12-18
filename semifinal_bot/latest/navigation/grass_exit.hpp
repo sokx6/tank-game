@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A runner can block the entrance to its grass tile. Every tile in the
 // edge-connected component gives the same vision. Step in from the side
 // instead of pushing into the last visible position of the runner.
@@ -106,5 +102,3 @@ inline bool Bot::follow_grass_exit(const Tank& scout, Vec& waypoint) {
     trail_step = tick;
     return true;
 }
-
-}  // namespace zcy

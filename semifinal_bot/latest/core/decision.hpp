@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 inline Json Bot::decide(const Json& message) {
     const Json& state = member(message, "state");
     if (int(number(state, "tick")) < previous_tick) *this = Bot{};
@@ -13,7 +9,6 @@ inline Json Bot::decide(const Json& message) {
     const Json& map = member(message, "map");
     if (map.is<picojson::object>()) read_map(map);
     read_state(state);
-    plan_gate_entry();
     for (const Tank& tank : allies) check_hidden_blocker(tank);
     ScoutCover chase;
     Vec grass_entry;
@@ -28,168 +23,19 @@ inline Json Bot::decide(const Json& message) {
     counterattack = false;
     for (const Tank& tank : allies) {
         if (tank.role != "scout") continue;
-        if (reinforce_siege(tank, scout_lane)) {
-            joining_volley = phase_priority = true;
-            break;
-        }
-        chase=intercept_top_exit(tank);
-        if (chase.target) break;
-        // On the storage map the scout can still see the runner's
-        // pursuer across the top strip. Don't turn back into the home
-        // passage until our runner is clear or the enemy has withdrawn.
-        if (side==0 && field_name==u8"拓竹·线材料仓" && tick>=44 && tick<127 &&
-            tank.pos.y<8. && tank.hp>48 && siege_assault &&
-            siege_assault->pos.y<8. && siege_assault->hp>16 &&
-            !incoming_mortar_targets(tank,6)) {
-            // Mark the high runner before it can turn down behind our
-            // escort. The other scout cannot be damaged during its shield.
-            for (const Tank& rival:enemies) {
-                if (rival.role!="assault" || rival.pos.y>5.3 || rival.pos.x>23. ||
-                    rival.pos.x<13. || distance(tank.pos,rival.pos)>9.5 ||
-                    !std::any_of(enemies.begin(),enemies.end(),[](const Tank& foe) {
-                        return foe.role=="scout" && foe.pos.y<8.1;
-                    })) continue;
-                const Vec point{std::clamp(rival.pos.x,15.55,20.45),5.04};
-                if (!clear_path(tank.pos,point)) continue;
-                chase={&rival,point};
-                break;
-            }
-            if (chase.target) break;
-            for (const Tank& rival:enemies) {
-                if (rival.role!="scout" || rival.pos.y>8. || rival.pos.x<tank.pos.x ||
-                    distance(rival.pos,siege_assault->pos)>4.2 ||
-                    distance(rival.pos,tank.pos)>8.) continue;
-                Vec point= rival.pos+Vec{-.85,0.};
-                if (!clear_path(tank.pos,point)) point={rival.pos.x-.85,6.91};
-                if (!clear_path(tank.pos,point)) continue;
-                chase={&rival,point};
-                break;
-            }
-            if (chase.target) break;
-        }
-        if (take_open_bridge(tank,scout_lane) ||
-            support_far_pair(tank,scout_lane) ||
-            moon_outer_shot(tank,siege_assault,scout_lane) ||
-            scout_gate_exit(tank,scout_lane)) {
-            joining_volley=phase_priority=true;
-            break;
-        }
-        chase=finish_home_mortar(tank);
-        if (chase.target) break;
-        chase=block_bend(tank);
-        if (chase.target) break;
-        if (screen_grass_burst(tank,grass_entry,chase)) {
-            finding_contact=!chase.target;
-            break;
-        }
-        if (cover_bridge(tank,grass_entry,chase)) {
-            finding_contact=!chase.target;
-            break;
-        }
-        chase=hold_narrow_gap(tank);
-        if (chase.target) break;
-        if (cross_grove(tank,siege_assault,grass_entry,chase)) {
-            finding_contact=!chase.target;
-            break;
-        }
-        if (roof_intercept(tank,grass_entry,chase)) {
-            finding_contact = !chase.target;
-            break;
-        }
-        if (scout_outer_shot(tank,scout_lane)) {
-            joining_volley = phase_priority = true;
-            break;
-        }
-        if (finish_with_heavy(tank, siege_assault, scout_lane)) {
-            siege_pair_tick = tick;
-            joining_volley = phase_priority = true;
-            break;
-        }
-        // Several losses show the runner being followed by a loaded scout
-        // through its approach. Let our scout peel that hunter as soon as
-        // contact threatens the runner, ahead of routine interception work.
-        // The assault and heavy keep their siege assignments. plan_scout_cover
-        // still rejects diversions that cannot reach a useful firing position.
-        bool runner_hunted = false;
-        // Do not drop a live interception to chase a distant marker,
-        // especially when a single round can remove the runner first.
-        const bool screening_attacker = std::any_of(enemies.begin(),enemies.end(),
-            [&](const Tank& e) {
-                return e.role!="scout" && distance(e.pos,tank.pos)<5.0 &&
-                    (e.role=="heavy" || clear_shot(tank.pos,e.pos));
-            });
-        if (siege_assault && siege_assault->hp > 16 && siege_assault->hp <= 92 &&
-            !screening_attacker && !home_tower_is_urgent && !paired_gate.active &&
-            !plan_tower_shot(tank.pos,false,true).impact) {
-            for (const Tank& foe : enemies) {
-                if (foe.role != "scout" || foe.shielded ||
-                    distance(foe.pos, siege_assault->pos) > 4.8 ||
-                    !clear_shot(foe.pos, siege_assault->pos)) continue;
-                if (threatens_sieger(foe, *siege_assault) ||
-                    distance(foe.pos, siege_assault->pos) <= 2.5) {
-                    runner_hunted = true;
-                    break;
-                }
-            }
-        }
-        if (runner_hunted) {
-            ScoutCover cover = plan_scout_cover(tank);
-            if (cover.target && cover.target->role=="scout" &&
-                distance(cover.target->pos, siege_assault->pos) <= 4.8 &&
-                distance(tank.pos, cover.waypoint) <= 7.0 &&
-                (cover.target->reload_known && cover.target->reload*0.25 >=
-                    distance(tank.pos,cover.waypoint)) &&
-                clear_path(tank.pos,cover.waypoint)) {
-                chase = cover;
-                break;
-            }
-        }
-        if (restore_scout_pressure(tank, scout_lane)) {
-            joining_volley = phase_priority = true;
-            break;
-        }
-        if (tick<=rim_until && tick-rim_tick<=2 &&
-            open_station_lane(tank,siege_assault,scout_lane)) {
-            joining_volley = phase_priority = true;
-            break;
-        }
         if (release_idle_scout(tank,scout_lane)) {
             joining_volley = phase_priority = true;
             break;
         }
-        if (reserve_phase_finish(tank, scout_lane) ||
-            complete_pair_phase(tank,siege_assault,scout_lane)) {
+        if (reserve_phase_finish(tank, scout_lane)) {
             finish_lane_tick = tick;
             joining_volley = phase_priority = true;
             break;
         }
-        chase = close_on_wounded(tank);
-        if (chase.target) break;
-        chase = intercept_column(tank);
-        if (chase.target) break;
-        if (open_station_lane(tank,siege_assault,scout_lane) ||
-            keep_siege_lane(tank,siege_assault,scout_lane) ||
-            join_open_attack(tank,siege_assault,scout_lane)) {
-            joining_volley = phase_priority = true;
-            break;
-        }
-        chase = press_heavy(tank);
-        if (chase.target) break;
-        if (contest_strip(tank,siege_assault,grass_entry,chase) ||
-            guard_strip_exit(tank,siege_assault,grass_entry,chase)) {
-            finding_contact = !chase.target;
-            break;
-        }
-        chase = cross_partition(tank);
-        if (chase.target) break;
         chase = finish_in_grass(tank);
         if (chase.target) break;
         chase = guard_last_heavy(tank);
         if (chase.target) break;
-        if (join_lone_heavy(tank,state)) {
-            counterattack = joining_volley = phase_priority = true;
-            break;
-        }
         chase = second_mark(tank,state);
         if (chase.target) break;
         if (clear_grass_edge(tank, grass_entry) || follow_grass_exit(tank, grass_entry)) {
@@ -202,10 +48,6 @@ inline Json Bot::decide(const Json& message) {
         if (chase.target) break;
         chase = shadow_turn(tank);
         if (chase.target) break;
-        if (pressure_open_wing(tank)) {
-            counterattack = joining_volley = phase_priority = true;
-            break;
-        }
         if (switch_lane(tank, grass_entry, chase) ||
             return_to_runner(tank, grass_entry, chase)) {
             finding_contact = !chase.target;
@@ -406,5 +248,3 @@ inline Json Bot::decide(const Json& message) {
     reply["actions"] = Json(actions);
     return Json(reply);
 }
-
-}  // namespace zcy

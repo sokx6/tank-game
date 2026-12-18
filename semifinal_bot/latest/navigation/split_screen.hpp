@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // Let a nearby scout keep the runner pinned. Otherwise the front of
 // our heavy and our scout can spend a whole reload marking the same car.
 inline Vec Bot::split_screen(const Tank& tank, Vec drive, bool boost) {
@@ -70,5 +66,3 @@ inline Vec Bot::split_screen(const Tank& tank, Vec drive, bool boost) {
     }
     return chosen;
 }
-
-}  // namespace zcy

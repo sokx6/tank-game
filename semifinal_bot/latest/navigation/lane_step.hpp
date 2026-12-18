@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // While reloading in an established tower lane, use a visible repair
 // within the lane if it can be reached without losing a tower shot.
 // Do not leave the lane, break a burst or cross an enemy to reach it.
@@ -63,5 +59,3 @@ inline Vec Bot::lane_step(const Tank& tank, Vec drive, bool boost) const {
     }
     return drive;
 }
-
-}  // namespace zcy

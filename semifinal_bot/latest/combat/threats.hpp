@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 inline double Bot::estimated_time(int owner) const {
     double rate = damage_rate[owner];
     for (const Tank& tank : owner == side ? enemies : allies) {
@@ -89,4 +85,46 @@ inline double Bot::pursuit_exposure(const Tank& pursuer, Vec point, double frame
     return 4.2 - gap;
 }
 
-}  // namespace zcy
+inline bool Bot::enemy_blocks_path(const Tank& tank, Vec destination) const {
+    Vec leg = destination - tank.pos;
+    const double length = leg.length();
+    if (length < 0.15) return false;
+    Vec direction = leg * (1.0 / length);
+    for (const Tank& enemy : enemies) {
+        if (distance(tank.pos, enemy.pos) > 3.8) continue;
+        const double ahead = dot(enemy.pos - tank.pos, direction);
+        const double arrival = clamp(ahead * 10.0 / tank.speed, 0, 5);
+        Vec predicted = enemy.pos + enemy.velocity * arrival;
+        const double projected = dot(predicted - tank.pos, direction);
+        if (projected > 0.1 && projected < length + 0.65 &&
+            segment_distance(tank.pos - predicted, destination - predicted) < 1.05)
+            return true;
+    }
+    return false;
+}
+
+inline bool Bot::clear_wall_contact(const Tank& tank, Vec& goal) const {
+    Vec outward;
+    double nearest = 0.65;
+    for (const Rect& wall : obstacles) {
+        const Vec closest{clamp(tank.pos.x, wall.x, wall.x + wall.w),
+                          clamp(tank.pos.y, wall.y, wall.y + wall.h)};
+        const Vec offset = tank.pos - closest;
+        const double gap = offset.length();
+        if (gap > 0 && gap < nearest) {
+            nearest = gap;
+            outward = offset * (1.0 / gap);
+        }
+    }
+    if (outward.length() == 0) return false;
+    const Vec lateral{-outward.y, outward.x};
+    for (Vec direction : {outward, (outward + lateral).unit(), (outward - lateral).unit()}) {
+        const Vec point = tank.pos + direction * 0.9;
+        if (free_point(point, 0.48) && clear_path(tank.pos, point) &&
+            !enemy_blocks_path(tank, point)) {
+            goal = point;
+            return true;
+        }
+    }
+    return false;
+}

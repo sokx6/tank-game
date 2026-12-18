@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // Find a usable shot on the push when both the current position and the
 // next leg have no sight of the tower. The turret turns during travel.
 // Don't spend a reload on a decoy when the lane can open in that time.
@@ -50,5 +46,3 @@ inline DuelShot Bot::blocked_response(const Tank& tank, Vec origin, Vec waypoint
     }
     return response;
 }
-
-}  // namespace zcy

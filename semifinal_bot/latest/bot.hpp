@@ -1,8 +1,174 @@
-#pragma once
+#ifndef ZCY_SEMIFINAL_LATEST_BOT_HPP
+#define ZCY_SEMIFINAL_LATEST_BOT_HPP
 
-#include "types.hpp"
+#include "../common/picojson.h"
+#include "map_policy.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <queue>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace zcy {
+
+constexpr double PI = 3.14159265358979323846;
+constexpr double INF = 1e30;
+using Json = picojson::value;
+
+const Json& member(const Json& value, const char* key) {
+    static const Json empty;
+    return value.is<picojson::object>() ? value.get(key) : empty;
+}
+
+const Json& item(const Json& value, size_t index) {
+    static const Json empty;
+    return value.is<picojson::array>() ? value.get(index) : empty;
+}
+
+const picojson::array& array(const Json& value) {
+    static const picojson::array empty;
+    return value.is<picojson::array>() ? value.get<picojson::array>() : empty;
+}
+
+double number(const Json& value, double fallback = 0) {
+    return value.is<double>() ? value.get<double>() : fallback;
+}
+
+double number(const Json& value, const char* key, double fallback = 0) {
+    return number(member(value, key), fallback);
+}
+
+bool boolean(const Json& value, const char* key) {
+    const Json& field = member(value, key);
+    return field.is<bool>() && field.get<bool>();
+}
+
+std::string string(const Json& value, const char* key) {
+    const Json& field = member(value, key);
+    return field.is<std::string>() ? field.get<std::string>() : "";
+}
+
+struct Vec {
+    double x = 0;
+    double y = 0;
+    Vec operator+(Vec other) const { return {x + other.x, y + other.y}; }
+    Vec operator-(Vec other) const { return {x - other.x, y - other.y}; }
+    Vec operator*(double scale) const { return {x * scale, y * scale}; }
+    double length() const { return std::hypot(x, y); }
+    Vec unit() const { double n = length(); return n > 1e-8 ? *this * (1 / n) : Vec{}; }
+};
+
+#include "data/replay_lanes.hpp"
+#include "data/approaches.hpp"
+#include "data/team_approaches.hpp"
+#include "data/siege_openings.hpp"
+#include "data/assault_routes.hpp"
+#include "data/scout_routes.hpp"
+#include "data/volley_stations.hpp"
+#include "data/team_lanes.hpp"
+#include "data/phase_routes.hpp"
+#include "navigation/rejoin.hpp"
+
+double dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y; }
+double distance(Vec a, Vec b) { return (a - b).length(); }
+double clamp(double x, double lo, double hi) { return std::max(lo, std::min(hi, x)); }
+double angle_difference(double a, double b) { return std::remainder(a - b, 2 * PI); }
+Vec position(const Json& value) { return {number(value, "x"), number(value, "y")}; }
+
+double segment_distance(Vec a, Vec b) {
+    Vec delta = b - a;
+    double denominator = dot(delta, delta);
+    double t = denominator > 1e-10 ? clamp(-dot(a, delta) / denominator, 0, 1) : 0;
+    return (a + delta * t).length();
+}
+
+struct Rect { double x, y, w, h; };
+struct Cover { Rect rect; double hp; };
+
+bool segment_intersects(Vec a, Vec b, const Rect& r) {
+    double lo = 0, hi = 1;
+    Vec d = b - a;
+    const double p[] = {-d.x, d.x, -d.y, d.y};
+    const double q[] = {a.x - r.x, r.x + r.w - a.x, a.y - r.y, r.y + r.h - a.y};
+    for (int i = 0; i < 4; ++i) {
+        if (std::abs(p[i]) < 1e-10) {
+            if (q[i] < 0) return false;
+        } else {
+            double t = q[i] / p[i];
+            if (p[i] < 0) lo = std::max(lo, t);
+            else hi = std::min(hi, t);
+            if (lo > hi) return false;
+        }
+    }
+    return true;
+}
+
+struct Tank {
+    int id = -1, side = 0, reload = 0, burst = 0, boost_cooldown = 2;
+    std::string role, carried;
+    Vec pos, velocity;
+    double hp = 0, heading = 0, turret = 0, speed = 2.5, shield_hp = 0;
+    bool skill_ready = false, shielded = false, reload_known = false, reversed = false;
+};
+
+struct Tower {
+    Vec pos;
+    double hp = 300;
+    int shield = 0, locks = 3;
+};
+
+struct TowerShot {
+    Vec aim;
+    int impact = 0;  // Frames from the observed state. Zero means no shot.
+};
+
+struct TowerOffer {
+    int tank_id, arrival, reload;
+    double damage;
+    bool burst;
+};
+
+struct TowerRound { int arrival; double damage; };
+
+struct DuelShot {
+    Vec aim;
+    double damage = 0;
+    int impact = 0;
+    double total_damage = 0;
+};
+
+double mortar_damage_at(double gap) {
+    if (gap > 2.5) return 0;
+    return clamp(32.0 - 8.0 * std::max(0.0, gap - 0.5), 16.0, 32.0);
+}
+
+struct Defense {
+    int defender_id = -1;
+    const Tank* target = nullptr;
+};
+
+struct ScoutCover {
+    const Tank* target = nullptr;
+    Vec waypoint;
+};
+
+struct Interception {
+    int assigned = -100, damaged = 0, retry_after = 0;
+    double lowest_hp = 0;
+};
+
+struct Shot { Vec pos, dir; };
+struct Artillery { Vec pos; int ticks; };
+struct FriendlyFlight { Vec pos; int impact; };
+
+struct History { Vec pos, velocity; int tick = -100; };
 
 class Bot {
     int width = 36, height = 24, side = 0, tick = 0;
@@ -18,61 +184,12 @@ class Bot {
     std::vector<Rect> walls, obstacles, grass;
     struct DriveIntent { Vec start, end; int tick = -2; };
     DriveIntent assault_intent;
-    struct GuardBypass {
-        struct Step { Vec start, command; };
-        int tick = -100;
-        std::array<Step, 12> steps{};
-    } guard_bypass;
-    Vec pass_hidden_guard(const Tank& tank, Vec drive, bool boost);
     DriveIntent scout_intent;
-    DriveIntent heavy_intent;
-    int guard_end = -1;
-    Vec guard_bend, guard_entry, guard_exit;
-    int heavy_blocked_steps = 0;
     int last_hidden_contact = -100;
     Vec hidden_contact;
-    struct ContactSample { Vec step; int tick = -100; };
-    std::vector<ContactSample> hidden_samples;
-    Vec hidden_anchor;
-    int hidden_started = -100;
-    GuardBypass hidden_escape;
-    bool passing_concealed_screen = false;
-    Vec leave_hidden_contact(const Tank& tank, Vec drive, bool boost);
-    Vec sidestep_blocker(const Tank& tank, Vec drive, Vec waypoint, bool boost) const;
+    Vec hidden_detour;
+    int detour_until = -1;
     std::vector<Cover> covers;
-    struct PairedGate {
-        bool active = false;
-        Vec near_panel, far_panel;
-    } paired_gate;
-    bool scout_gate_exit(const Tank& tank, Vec& goal);
-    int gate_cross_until=-1, gate_cross_tick=-1;
-    Vec gate_cross_goal;
-    void plan_gate_entry();
-    Vec steer_gate_entry(const Tank& tank, Vec drive, bool boost) const;
-    int gate_slot_until=-1;
-    Vec take_gate_slot(const Tank& runner, Vec drive, bool boost);
-    int station_lower_until=-1;
-    int lake_join_until=-1;
-    Vec lake_join(const Tank& runner, Vec drive, bool boost);
-    Vec station_counterflow(const Tank& runner, Vec drive, bool boost) const;
-    int roof_center_until=-1;
-    int far_support_until=-1, support_step=-1;
-    Vec support_bend;
-    bool support_far_pair(const Tank& scout, Vec& point);
-    ScoutCover intercept_top_exit(const Tank& scout);
-    bool open_bridge_cycle(const Tank& heavy, Vec origin) const;
-    Vec roof_relay(const Tank& runner, Vec drive, bool boost);
-    int print_exit_until=-1, print_north_until=-1;
-    int upper_return_until=-1;
-    Vec print_exit(const Tank& heavy, Vec drive, bool boost);
-    int gate_upper_until=-1, gate_yield_until=-1;
-    Vec gate_upper(const Tank& runner, Vec drive, bool boost);
-    int spool_pass_until=-1;
-    Vec spool_pass(const Tank& runner, Vec drive, bool boost);
-    Vec lower_station_pass(const Tank& runner, Vec drive, bool boost);
-    int moon_outer_until=-1;
-    bool moon_outer_shot(const Tank& scout, const Tank* runner, Vec& lane);
-    const Cover* assigned_panel(const Tank& tank, Vec origin, Vec& aim) const;
     std::vector<int> cover_cells;
     std::vector<int> pocket_exit, steps_to_siege;
     void find_heavy_pockets();
@@ -81,9 +198,6 @@ class Bot {
     int outside_until = -1;
     Vec outside_corner, outside_exit;
     Vec open_final_lane(const Tank& tank, Vec preferred, bool boost) const;
-    Vec pass_last_screen(const Tank& tank, Vec drive, bool boost);
-    int screen_deadline=-1;
-    Vec screen_exit;
     std::map<int, std::vector<int>> route_covers;
     std::vector<Vec> resource_points, active_resources, lane_packs;
     std::vector<Tank> allies, enemies;
@@ -91,22 +205,6 @@ class Bot {
     std::vector<Artillery> artillery;
     std::vector<FriendlyFlight> friendly_flights;
     std::map<int, FriendlyFlight> planned_flights;
-    struct BurstTarget {
-        int until = -1, enemy = -1, seen = -100;
-        Tank observed;
-    } burst_target;
-    bool follow_burst_target(const Tank& tank, Vec origin, DuelShot& shot) const;
-    bool uncover_burst(const Tank& tank, Vec& direction, bool boost) const;
-    bool finish_crossing_runner(const Tank& tank, Vec origin, const DuelShot& shot) const;
-    bool burst_at_interceptor(const Tank& tank, Vec origin, Vec direction, bool boost,
-                              const DuelShot& shot) const;
-    int crossing_target = -1, crossing_deadline = -1;
-    bool refine_crossing_shot(const Tank& heavy, Vec origin, DuelShot& shot);
-    bool burst_before_pass(const Tank& tank, Vec origin, const DuelShot& shot) const;
-    DuelShot help_pinned_ally(const Tank& scout, Vec origin) const;
-    bool finish_passing_scout(const Tank& scout, Vec origin, DuelShot& shot);
-    bool bypass_side_cover(const Tank& tank, Vec origin, Vec opening, Vec direction, bool boost) const;
-    int scout_hold_end=-100;
     std::map<int, History> history;
     std::map<int, History> last_seen_enemy;
     Tower towers[2];
@@ -130,7 +228,6 @@ class Bot {
     int assault_cursor = 0;
     std::array<std::array<std::vector<const VolleyStation*>, 4>, 3> station_book;
     std::vector<TowerRound> tower_rounds;
-    int last_tower_hit = -100;
     std::vector<TowerOffer> tower_offers;
     std::map<std::pair<int, int>, Interception> interceptions;
     int tracked_sieger = -1;
@@ -146,38 +243,6 @@ class Bot {
     bool release_scout(const Tank& scout);
     bool isolated_round(const Tank& scout, Vec next) const;
     int marked_assault_tick = -10, second_mark_until = -1, second_mark_seen = -10;
-    struct HeavyMark {
-        int start = -1000, seen = -1000, progress = -1000;
-        double hp = 0;
-    } heavy_mark;
-    ScoutCover press_heavy(const Tank& scout);
-    int support_until = -1;
-    int reinforce_until = -1, reinforce_refresh = -1;
-    Vec reinforce_bend;
-    bool reinforce_siege(const Tank& scout, Vec& lane);
-    bool join_open_attack(const Tank& scout, const Tank* runner, Vec& lane);
-    ScoutCover close_on_wounded(const Tank& scout);
-    int wounded_tick = -100;
-    Vec wounded_pos, wounded_velocity;
-    bool hit_grass_edge(const Tank& scout, Vec origin, Vec& target) const;
-    History crossing_runner;
-    bool wait_for_runner_turn(const Tank& scout, Vec origin, const DuelShot& shot) const;
-    Vec cover_runner_stop(const Tank& scout, Vec origin, const DuelShot& shot) const;
-    Vec prepare_scout_pulse(const Tank& scout, Vec drive, bool boost) const;
-    bool wait_for_scout_clearance(const Tank& tank, Vec origin, const DuelShot& shot) const;
-    bool track_grass_crossing(const Tank& scout, Vec origin, Vec& target) const;
-    bool complete_pair_phase(const Tank& scout, const Tank* runner, Vec& lane) const;
-    int outer_lane_until = -1, outer_lane_tick = -1;
-    int rim_until = -1, rim_tick = -1;
-    Vec rim_position;
-    bool open_station_lane(const Tank& scout, const Tank* runner, Vec& lane);
-    bool keep_siege_lane(const Tank& scout, const Tank* runner, Vec& lane);
-    Vec clear_station(const Tank& tank, Vec drive, bool boost) const;
-    bool save_last_burst(const Tank& tank, const DuelShot& shot) const;
-    bool wait_for_double(const Tank& tank, Vec origin, const TowerShot& shot) const;
-    bool hold_for_unlock(const Tank& tank, int impact) const;
-    int partner_until = -1;
-    bool join_lone_heavy(const Tank& scout, const Json& state);
     Vec marked_assault_pos, second_mark_goal;
     int relief_start = -1, relief_turn = -100;
     Vec relief_target;
@@ -191,54 +256,11 @@ class Bot {
     int middle_start = -100, middle_seen = -100, middle_turn = -100;
     Vec middle_goal;
     ScoutCover meet_center(const Tank& scout);
-    ScoutCover intercept_column(const Tank& scout);
-    struct ColumnIntercept {
-        int start = -100, seen = -100, planned = -100;
-        Vec bend;
-    } column_intercept;
     bool cross_to_runner(const Tank& scout, Vec& point, ScoutCover& chase);
-    bool roof_intercept(const Tank& scout, Vec& point, ScoutCover& chase);
-    ScoutCover hold_narrow_gap(const Tank& scout);
-    ScoutCover block_bend(const Tank& scout);
-    bool screen_grass_burst(const Tank& scout, Vec& point, ScoutCover& chase);
-    int screen_grass_step=-1, screen_grass_seen=-100;
-    Vec screen_grass_point;
-    int lake_barrage_until=-1;
-    Vec lake_barrage(const Tank& tank, Vec drive, bool boost);
-    bool roof_inside=false;
-    int moon_cover_until=-1;
-    Vec moon_cover(const Tank& tank, Vec drive, bool boost);
-    Vec roof_inside_pass(const Tank& tank, Vec drive, bool boost);
-    Vec roof_unpin(const Tank& tank, Vec drive, bool boost) const;
-    Vec safe_mortar_steer(const Tank& tank, Vec goal, Vec drive, bool boost) const;
-    int shutter_until=-1;
-    Vec shelter_mortar(const Tank& tank, Vec drive, bool boost);
-    int moon_return_until=-1;
-    Vec moon_return(const Tank& tank, Vec drive, bool boost);
-    ScoutCover finish_home_mortar(const Tank& scout);
-    int finish_mortar_until=-1, finish_mortar_seen=-100;
-    int bend_seen=-100, bend_damage=-100, bend_contact=-100;
-    double bend_hp=0;
-    bool cover_bridge(const Tank& scout, Vec& point, ScoutCover& chase);
-    int bridge_seen=-100, bridge_step=-100;
-    Vec bridge_turn;
-    bool cross_grove(const Tank& scout, const Tank* runner, Vec& goal, ScoutCover& chase);
-    int grove_until=-1, grove_step=-1;
-    Vec grove_turn;
-    int gap_mark_seen=-100, gap_mark_hit=-100;
-    double gap_mark_hp=0;
-    int roof_seen = -100, roof_tick = -100;
-    Vec roof_bend;
     DuelShot free_heavy(const Tank& assault, Vec origin) const;
     DuelShot blocked_response(const Tank& tank, Vec origin, Vec waypoint) const;
     bool press_siege(const Tank& tank, Vec& goal, bool supporting);
     bool cycle_station(const Tank& tank, Vec& goal) const;
-    bool stage_heavy_pair(const Tank& heavy) const;
-    int wire_flight_until=-1;
-    bool wire_flight_released=false;
-    Vec wire_flight(const Tank& heavy, Vec drive, bool boost);
-    int scout_sync_deadline = -1;
-    bool sync_with_scout(const Tank& tank, Vec origin, const TowerShot& hit);
     bool await_full_blast(const Tank& tank, Vec origin);
     int full_blast_deadline = -1;
     bool recover_volley(const Tank& tank, Vec& waypoint) const;
@@ -246,27 +268,6 @@ class Bot {
     int blast_deadline = -1, pair_until = -1;
     std::map<int, std::pair<int, Vec>> slip_memory;
     Vec escape_contact(const Tank& tank, Vec preferred, bool boost);
-    Vec escape_visible_contact(const Tank& tank, Vec drive, bool boost,
-                               const Tank* assigned_threat = nullptr);
-    int contact_turn_until = -1;
-    Vec contact_turn;
-    int contact_escape_tick = -1;
-    struct PassLine { int until = -1; Vec exit; int last_move = -1; } pass_line;
-    Vec run_rail(const Tank& tank, Vec drive, bool boost);
-    PassLine pair_pass;
-    Vec pass_column(const Tank& tank, Vec drive, bool boost);
-    Vec enter_grass_edge(const Tank& tank, Vec drive, bool boost) const;
-    PassLine straight_pass;
-    Vec skip_lane_reversal(const Tank& tank, Vec drive, bool boost);
-    Vec cover_last_volley(const Tank& tank, Vec drive, bool boost) const;
-    Vec return_bend;
-    int return_until=-1;
-    bool partner_can_lock(const Tank& heavy, const TowerShot& shot) const;
-    bool rejoin_siege_pair(const Tank& tank, Vec& bend);
-    struct CornerAim { int tick = -10, id = -1; Vec origin; } corner_aim;
-    void keep_corner_aim(Vec origin, const DuelShot& duel, bool engage, Vec& target);
-    void prepare_reload_aim(const Tank& tank, Vec origin, Vec direction, bool boost,
-                            const DuelShot& duel, Vec& target) const;
     Vec lane_step(const Tank& tank, Vec move, bool boost) const;
     Vec slip_marker(const Tank& tank, Vec drive, bool boost);
     std::array<Vec,2> slip_axis{};
@@ -297,17 +298,10 @@ class Bot {
     Vec edge_pos, edge_course, edge_aim, edge_goal;
     bool follow_grass_exit(const Tank& scout, Vec& waypoint);
     bool finish_approach(const Tank& tank, Vec& waypoint, bool crossing = false) const;
-    bool first_firing_bend(const Tank& tank, Vec& waypoint, bool racing, bool crossing,
-                           double heavy_clearance=.8, double* first_hit=nullptr) const;
+    bool first_firing_bend(const Tank& tank, Vec& waypoint, bool racing, bool crossing) const;
     int bypass_deadline = -1, bypass_attempt = -100;
     Vec bypass_turn, bypass_exit;
     Vec bypass_intercept(const Tank& tank, Vec drive, bool boost);
-    Vec pass_gap(const Tank& tank, Vec drive, bool boost);
-    Vec gap_lane, gap_exit, gap_forward;
-    int gap_deadline = -1;
-    Vec cross_screen(const Tank& tank, Vec drive, bool boost);
-    Vec crossing_axis;
-    int crossing_until = -1;
     bool release_idle_scout(const Tank& scout, Vec& waypoint);
     int idle_scout_until = -1;
     Vec idle_scout_bend;
@@ -332,7 +326,6 @@ class Bot {
     bool clear_path(Vec a, Vec b) const;
 
     Vec drive_position(Vec start, Vec delta) const;
-    Vec clear_tangent(const Tank& tank, Vec drive, bool boost) const;
 
     double next_move_speed(const Tank& tank, bool boost) const;
 
@@ -388,16 +381,6 @@ class Bot {
     // Continue a productive mark across reloads. A nearby second attacker can
     // be reached during a tower shield without abandoning a finishing shot.
     bool scout_can_end_phase(const Tank& scout, Vec& lane) const;
-    bool hold_opening(const Tank& runner, const Tank* foe, Vec origin,
-                      const TowerShot& shot, const DuelShot& duel) const;
-    bool save_corner_burst(const Tank& runner, Vec origin, const DuelShot& duel) const;
-    bool take_open_bridge(const Tank& scout, Vec& lane);
-    int open_bridge_until = -1;
-    bool finish_with_heavy(const Tank& scout, const Tank* runner, Vec& lane);
-    bool restore_scout_pressure(const Tank& scout, Vec& lane);
-    int scout_finish_until = -1;
-    Vec scout_finish_bend;
-    int siege_pair_tick = -100, siege_pair_end = -1;
     bool reserve_phase_finish(const Tank& scout, Vec& lane) const;
     int finish_lane_tick = -1;
     bool scout_replaces_runner(const Tank& scout, const Tank* runner, Vec& lane);
@@ -411,50 +394,6 @@ class Bot {
     Vec switch_goal, switch_target;
     int sweep_start = -100, sweep_update = -100, sweep_found = -100;
     Vec sweep_leg, sweep_point;
-    Vec break_screen(const Tank& heavy, Vec fallback, bool boost) const;
-    Vec unpin_heavy(const Tank& tank, Vec drive, bool boost);
-    Vec skirt_grass(const Tank& tank, Vec drive, bool boost);
-    struct GrassPass {
-        Vec turn, exit;
-        int until = -1;
-        bool aligned = false;
-    } grass_pass;
-    Vec share_corridor(const Tank& heavy, Vec drive, bool boost);
-    Vec approach_past_mortar(const Tank& heavy, Vec drive, bool boost);
-    int mortar_lane_end = -1;
-    double mortar_lane_y = 0.;
-    bool scout_outer_shot(const Tank& scout, Vec& goal);
-    Vec scout_outer_goal;
-    int scout_outer_until = -1, scout_outer_tick = -1;
-    Vec pass_runner(const Tank& heavy, Vec drive, bool boost);
-    Vec pass_opening_screen(const Tank& heavy, Vec drive, bool boost);
-    int heavy_screen_until = -1;
-    double heavy_screen_lane = 0;
-    struct RunnerPass {
-        double lane = 0;
-        int until = -1;
-    } runner_pass;
-    Vec corridor_turn, corridor_exit;
-    int corridor_until = -1, corridor_tick = -100;
-    bool blocked_at_grass(const Tank& tank, Vec& center) const;
-    bool plan_unpin(const Tank& tank, Vec blocker);
-    int unpin_end = -1, unpin_retry = -1;
-    std::vector<Vec> unpin_path;
-    Vec unpin_blocker;
-    Vec cross_grass(const Tank& heavy, Vec drive, bool boost);
-    Vec grass_turn, grass_departure;
-    int grass_cross_until = -1, grass_cross_retry = -1;
-    int column_start = -1;
-    bool contest_strip(const Tank& scout, const Tank* ally, Vec& goal, ScoutCover& chase);
-    bool guard_strip_exit(const Tank& scout, const Tank* ally, Vec& goal, ScoutCover& chase);
-    Vec strip_goal, strip_bend, strip_back, strip_front;
-    Vec take_strip(const Tank& tank, Vec drive, bool boost);
-    int strip_tick = -1, strip_end = -1;
-    ScoutCover cross_partition(const Tank& scout);
-    Vec partition_entry, partition_exit;
-    int partition_tick = -100, partition_end = -1;
-    bool partition_inside = false;
-    bool pressure_open_wing(const Tank& scout);
     bool sweep_fork(const Tank& scout, Vec& waypoint, ScoutCover& chase);
     bool switch_lane(const Tank& scout, Vec& goal, ScoutCover& chase);
     bool return_to_runner(const Tank& scout, Vec& goal, ScoutCover& chase);
@@ -474,7 +413,6 @@ class Bot {
     // Spend one reload on the approach when it fits before the first tower volley.
     // The heavy can reach the tower edge earlier but needs to close to 9.5 for full damage.
     DuelShot approach_volley(const Tank& tank, Vec origin, Vec waypoint) const;
-    DuelShot crossing_barrage(const Tank& heavy, Vec origin, double heading) const;
 
     const Tank* select_enemy(const Tank& tank) const;
 
@@ -483,21 +421,6 @@ class Bot {
     // Follow an intact three-vehicle opening using spatial progress. A vehicle
     // that was delayed may still join the next corner even if its timing differs.
     bool team_approach(const Tank& tank, Vec& goal);
-    Vec line_up_grass_burst(const Tank& tank, Vec direction, bool boost) const;
-    void cover_marked_ally(const Tank& tank, const Tank*& threat, const Tank*& cover_target,
-                           Vec& waypoint, bool& phase_priority) const;
-    bool scout_cutoff(const Tank& scout, const Tank*& threat, const Tank*& cover,
-                      Vec& waypoint, bool& phase_priority) const;
-    void mark_sieger(const Tank& tank, const Tank*& threat, const Tank*& cover_target,
-                     Vec& waypoint, bool& phase_priority) const;
-    Vec pass_pursuer(const Tank& tank, Vec drive, bool& boost) const;
-    Vec keep_lane(const Tank& tank, Vec drive, bool boost) const;
-    Vec run_shoulder(const Tank& tank, Vec drive, bool boost) const;
-    Vec attack_crossing(const Tank& tank, Vec drive, bool boost) const;
-    Vec relief_lane(const Tank& tank, Vec drive, bool boost) const;
-    bool opening_flank(const Tank& tank, Vec& goal) const;
-    Vec clear_mortar_pass(const Tank& tank, Vec drive, bool boost) const;
-    Vec steer_flank(const Tank& tank, Vec goal, Vec drive, bool boost) const;
 
     bool scout_approach(const Tank& tank, Vec& goal) const;
 
@@ -532,17 +455,6 @@ class Bot {
     int pair_release = -1;
     Vec pair_station;
     bool final_pair(const Tank& scout, Vec& command, bool& boost);
-    int pair_locks = -1;
-    bool clear_partner(const Tank& scout, Vec& command) const;
-    struct ReloadRun {
-        int release = -1;
-        std::array<Vec,16> from{}, command{};
-    } reload_run;
-    Vec close_final_lane(const Tank& tank, Vec drive, bool boost);
-    bool stage_last_burst(const Tank& tank, Vec& drive);
-    Vec rush_last_burst(const Tank& tank, Vec drive, bool boost) const;
-    Vec burst_station;
-    int launch_tick = -1;
 
     bool stage_direct_volley(const Tank& tank, Vec& goal) const;
 
@@ -571,6 +483,8 @@ class Bot {
 
     const Cover* opening_shot(const Tank& tank, Vec origin, Vec& target) const;
 
+    // If a legal step repeatedly makes no progress just outside grass,
+    // use the last visible contact to bound the possible blocking positions.
     void check_hidden_blocker(const Tank& tank);
 
     // Find a two-leg route past a moving screen. A safe backward step alone
@@ -585,9 +499,86 @@ class Bot {
                 bool phase_priority);
 
     void schedule_tower_shots(picojson::array& actions);
+    void time_finishing_blast(picojson::array& actions, int selected);
 
 public:
     Json decide(const Json& message);
 };
 
+#include "combat/aim.hpp"
+#include "combat/blocked_response.hpp"
+#include "combat/free_heavy.hpp"
+#include "combat/isolated_round.hpp"
+#include "combat/slip_aim.hpp"
+#include "combat/threats.hpp"
+#include "coordination/cross_to_runner.hpp"
+#include "coordination/defense.hpp"
+#include "coordination/finish_runner.hpp"
+#include "coordination/guard_last_heavy.hpp"
+#include "coordination/idle_scout.hpp"
+#include "coordination/interception.hpp"
+#include "coordination/mark_split_heavy.hpp"
+#include "coordination/meet_center.hpp"
+#include "coordination/pin_runner.hpp"
+#include "coordination/replace_early_loss.hpp"
+#include "coordination/return_to_runner.hpp"
+#include "coordination/scout.hpp"
+#include "coordination/scout_race.hpp"
+#include "coordination/second_mark.hpp"
+#include "coordination/shadow_turn.hpp"
+#include "coordination/sweep_fork.hpp"
+#include "coordination/switch_lane.hpp"
+#include "core/actions.hpp"
+#include "core/decision.hpp"
+#include "core/state.hpp"
+#include "navigation/approach.hpp"
+#include "navigation/bypass.hpp"
+#include "navigation/bypass_intercept.hpp"
+#include "navigation/cover.hpp"
+#include "navigation/escape.hpp"
+#include "navigation/escape_contact.hpp"
+#include "navigation/finish_approach.hpp"
+#include "navigation/gate_transit.hpp"
+#include "navigation/geometry.hpp"
+#include "navigation/grass_edge.hpp"
+#include "navigation/grass_exit.hpp"
+#include "navigation/heavy_pocket.hpp"
+#include "navigation/heavy_transit.hpp"
+#include "navigation/lane_corner.hpp"
+#include "navigation/lane_step.hpp"
+#include "navigation/movement.hpp"
+#include "navigation/openings.hpp"
+#include "navigation/outside_pocket.hpp"
+#include "navigation/pass_heavy.hpp"
+#include "navigation/phase_reentry.hpp"
+#include "navigation/resume_bridge.hpp"
+#include "navigation/round_siege_corner.hpp"
+#include "navigation/routing.hpp"
+#include "navigation/screened_crossing.hpp"
+#include "navigation/slip_marker.hpp"
+#include "navigation/split_screen.hpp"
+#include "siege/cycle_station.hpp"
+#include "siege/final_pair.hpp"
+#include "siege/finishing_blast.hpp"
+#include "siege/open_final_lane.hpp"
+#include "siege/push.hpp"
+#include "siege/reach_first_volley.hpp"
+#include "siege/scheduler.hpp"
+#include "siege/siege_cycle.hpp"
+#include "siege/tower_aim.hpp"
+#include "siege/volley.hpp"
+
+int run() {
+    Bot bot;
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        Json input;
+        std::string error = picojson::parse(input, line);
+        if (!error.empty() || !input.is<picojson::object>()) continue;
+        std::cout << bot.decide(input).serialize() << std::endl;
+    }
+    return 0;
+}
+
 }  // namespace zcy
+#endif

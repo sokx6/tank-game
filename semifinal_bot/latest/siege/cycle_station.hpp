@@ -1,33 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
-// When both direct-fire pairs meet on the far bank, the first lock
-// will take three mortar rounds even with two perfect hits. Start the
-// reload now if the first splash plus two full hits already suffice.
-inline bool Bot::open_bridge_cycle(const Tank& heavy, Vec origin) const {
-    const Tower& target=towers[1-side];
-    if (field_name!=u8"东九·湖光" || tick>85 || target.hp!=300. ||
-        heavy.hp<64 || std::abs(origin.y-12.)>1. ||
-        distance(origin,target.pos)>11.35 || !tower_rounds.empty()) return false;
-    int guards=0;
-    for (const auto& foe:enemies)
-        if (foe.role!="heavy" && foe.pos.y<5.95) ++guards;
-    if (guards!=2) return false;
-    bool contested=false;
-    for (const auto& ally:allies) {
-        if (ally.role=="heavy") continue;
-        if (ally.pos.y>5.95 || plan_tower_shot(ally.pos,false,true).impact) return false;
-        for (const auto& foe:enemies)
-            if (foe.role!="heavy" && distance(foe.pos,ally.pos)<3.5) contested=true;
-    }
-    if (!contested) return false;
-    const Vec approach=origin+(target.pos-origin).unit()*2.;
-    return clear_path(origin,approach) && !enemy_blocks_path(heavy,approach);
-}
-
 // The tower only pushes vehicles at radius <= 9. A heavy can still do 32
 // damage from 9.5. Direct guns can use the shield to lengthen their first
 // flight, then shorten the second one during the 15-tick reload.
@@ -130,5 +102,3 @@ inline bool Bot::await_full_blast(const Tank& tank, Vec origin) {
     return full_blast_deadline - tick >= int(std::ceil((gap-9.5)/.25)) &&
            gap <= distance(tank.pos, tower.pos) + .02;
 }
-
-}  // namespace zcy

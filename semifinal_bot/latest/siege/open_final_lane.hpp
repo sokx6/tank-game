@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A scout can screen the last two phases even when the terrain is open.
 // Choose a turn that can expose the rim if it holds or if it follows us.
 inline Vec Bot::open_final_lane(const Tank& tank, Vec preferred, bool boost) const {
@@ -71,5 +67,3 @@ inline Vec Bot::open_final_lane(const Tank& tank, Vec preferred, bool boost) con
     }
     return choice;
 }
-
-}  // namespace zcy

@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // Peel single-exit passages from their closed ends. Keep cells from which
 // a heavy might reach the tower, and paths that can open at a gate.
 inline void Bot::find_heavy_pockets() {
@@ -142,5 +138,3 @@ inline Vec Bot::avoid_heavy_pocket(const Tank& tank, Vec preferred, bool boost) 
     }
     return choice;
 }
-
-}  // namespace zcy

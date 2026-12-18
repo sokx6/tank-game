@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // If the assault is already on the far flank, crossing the map can leave
 // both opponents free. Meet the visible heavy on our side of the crossing.
 inline ScoutCover Bot::mark_split_heavy(const Tank& scout) {
@@ -62,5 +58,3 @@ inline ScoutCover Bot::mark_split_heavy(const Tank& scout) {
     if (!danger || scout.shielded) pin_tick = tick;
     return {heavy,contact};
 }
-
-}  // namespace zcy

@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A lone heavy needs three hits to break each 75 HP section. When our
 // assault drops on entry, keep the scout near the front for the two extra
 // hits we need alongside two full blasts. Avoid a long chase back home.
@@ -31,5 +27,3 @@ inline bool Bot::replace_early_loss(const Tank& scout, const Tank* assault) {
     }
     return true;
 }
-
-}  // namespace zcy

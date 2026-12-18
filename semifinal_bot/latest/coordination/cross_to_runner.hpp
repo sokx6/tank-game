@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A runner on the other side of a wall can be visible for only a few
 // frames before entering grass. Aim for the home side of its lane, not
 // the point where we last saw it. The usual close mark has first refusal.
@@ -66,5 +62,3 @@ inline bool Bot::cross_to_runner(const Tank& scout, Vec& point, ScoutCover& chas
     else point = crossing_goal;
     return true;
 }
-
-}  // namespace zcy

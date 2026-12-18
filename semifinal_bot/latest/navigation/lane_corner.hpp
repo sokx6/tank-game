@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // Nearest along the recorded polyline does not mean past a wall corner.
 // Try a short, two-leg connection before abandoning an opening. Either
 // leg can fail the swept body test despite both endpoints being free.
@@ -41,5 +37,3 @@ inline bool Bot::round_lane_corner(const Tank& tank, int index, Vec& goal) const
     }
     return false;
 }
-
-}  // namespace zcy

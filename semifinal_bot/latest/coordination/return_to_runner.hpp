@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A runner can slip behind us while we are taking the outside of a
 // corner. Catch it during the first shield if the rest of the team
 // still has a tower lane. Stop trying once the runner has pulled away.
@@ -62,5 +58,3 @@ inline bool Bot::return_to_runner(const Tank& scout, Vec& goal, ScoutCover& chas
     chase = {runner,return_goal};
     return true;
 }
-
-}  // namespace zcy

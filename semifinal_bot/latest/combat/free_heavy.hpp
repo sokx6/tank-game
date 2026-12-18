@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A repeated head-on collision lets an enemy scout park a heavy outside
 // tower range. Use an ordinary assault shot while passing the blocked
 // crossing. Never spend an active burst or displace an available tower hit.
@@ -30,5 +26,3 @@ inline DuelShot Bot::free_heavy(const Tank& assault, Vec origin) const {
     }
     return duel_shot(assault,origin,*scout);
 }
-
-}  // namespace zcy

@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A stationary heavy in a choke may be repeatedly driving into our hull.
 // Score the same steering command against a stopped, creeping or pushing
 // opponent. A turn still takes effect when the engine cancels translation.
@@ -68,5 +64,3 @@ inline Vec Bot::pass_heavy(const Tank& tank, Vec fallback, bool boost) {
     passing_axis=choice;
     return choice;
 }
-
-}  // namespace zcy

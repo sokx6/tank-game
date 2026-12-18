@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // Definitions for Bot in namespace zcy.
 // Search for a turn around an incoming screen before the two circles touch.
 // The first leg must be driveable now. The second leg estimates how quickly
@@ -128,5 +124,3 @@ inline bool Bot::reposition_mortar(const Tank& tank, const Tank& pursuer, Vec& g
     }
     return best > 0.0;
 }
-
-}  // namespace zcy

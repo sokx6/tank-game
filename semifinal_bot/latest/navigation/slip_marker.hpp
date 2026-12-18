@@ -1,15 +1,11 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // An opposing scout may turn into our hull every tick. A path that looks
 // open against a stationary vehicle can then lose both moves indefinitely.
 // Roll both headings forward before committing to a side of the screen.
 inline Vec Bot::slip_marker(const Tank& tank, Vec drive, bool boost) {
     const bool heavy = tank.role == "heavy";
-    if (tick > 165 || tick < 30 || tank.burst ||
+    if (tick > 165 || tick < 30 || tank.burst || (!heavy && tick < detour_until) ||
         towers[1-side].locks < 2 || plan_tower_shot(tank.pos,heavy,true).impact) return drive;
     const Tank* mark = nullptr;
     for (const Tank& other : enemies)
@@ -84,5 +80,3 @@ inline Vec Bot::slip_marker(const Tank& tank, Vec drive, bool boost) {
     }
     return best;
 }
-
-}  // namespace zcy

@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A wall and a void can leave a heavy stuck at splash range. Check a
 // two-leg turn during reload. The scout at the opening may be hidden in
 // grass, so use actual stalled frames rather than requiring an enemy ID.
@@ -79,5 +75,3 @@ inline Vec Bot::round_siege_corner(const Tank& tank, Vec drive, bool boost) {
     siege_turn_until=tick+best;
     return siege_turn;
 }
-
-}  // namespace zcy

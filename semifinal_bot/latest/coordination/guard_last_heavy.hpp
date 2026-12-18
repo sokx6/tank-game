@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // After both runners drop, a low-health scout can remove our last heavy
 // during one reload. Stay with it only when the next shots can save that
 // firing lane. Release the mark on respawn, a shield or the final phase.
@@ -57,5 +53,3 @@ inline ScoutCover Bot::guard_last_heavy(const Tank& scout) {
     if (!incoming_mortar_targets(scout,4) && shots.empty()) pin_tick = tick;
     return {marker,relief_target};
 }
-
-}  // namespace zcy

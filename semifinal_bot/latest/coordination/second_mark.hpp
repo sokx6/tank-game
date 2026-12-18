@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A visible knockout is a short window in which the other attacker has
 // no escort. Losing vision in grass alone must not start that window.
 inline ScoutCover Bot::second_mark(const Tank& scout, const Json& state) {
@@ -12,7 +8,12 @@ inline ScoutCover Bot::second_mark(const Tank& scout, const Json& state) {
     if (goal.locks == 0 || scout.hp <= 32) return {};
     const Tank* heavy = nullptr;
     for (const auto& foe : enemies) {
-        if (foe.role == "assault") return {};
+        if (foe.role == "assault") {
+            marked_assault_tick = tick;
+            marked_assault_pos = foe.pos;
+            second_mark_until = -1;
+            return {};
+        }
         if (foe.role == "heavy") heavy = &foe;
     }
     // Do not divert across the map. Enter only when the scout can close
@@ -60,5 +61,3 @@ inline ScoutCover Bot::second_mark(const Tank& scout, const Json& state) {
         return {};
     return {heavy,second_mark_goal};
 }
-
-}  // namespace zcy

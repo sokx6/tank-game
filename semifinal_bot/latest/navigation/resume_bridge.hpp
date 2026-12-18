@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A tank can move every tick and still oscillate in the same square.
 // At the first crossing, commit to one reachable corner for a few steps.
 // Break immediately for a direct hit, a close opponent or an incoming shot.
@@ -43,5 +39,3 @@ inline Vec Bot::resume_bridge(const Tank& tank, Vec preferred, bool boost) {
     }
     return leg.unit()*std::min(1.,10*leg.length()/speed);
 }
-
-}  // namespace zcy

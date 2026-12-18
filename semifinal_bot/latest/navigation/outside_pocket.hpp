@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A scout may arrive at the mouth of a one-cell passage before we
 // complete a turn. Look for a route beyond the other end of the wall.
 inline bool Bot::pass_outside_pocket(const Tank& tank, Vec& direction, bool boost) {
@@ -76,5 +72,3 @@ inline bool Bot::pass_outside_pocket(const Tank& tank, Vec& direction, bool boos
     direction=leg.unit()*std::min(1.,10*leg.length()/next_move_speed(tank,boost));
     return true;
 }
-
-}  // namespace zcy

@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // Cut across a central approach before the scout commits to an empty flank.
 // Use only the observed runner. Let the usual contact and siege logic take
 // over as soon as a direct intercept or a timely tower shot becomes possible.
@@ -53,5 +49,3 @@ inline ScoutCover Bot::meet_center(const Tank& scout) {
     }
     return {};
 }
-
-}  // namespace zcy

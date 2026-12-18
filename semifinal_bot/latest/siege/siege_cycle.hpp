@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A close mark is useful while the runner is firing. When contact is lost
 // let the existing grass recovery run first, then spend the respawn window
 // on the tower. A new, immediate threat to home can cancel the crossing.
@@ -166,21 +162,6 @@ inline bool Bot::improve_first_blast(const Tank& tank, Vec origin, Vec direction
     for (const TowerRound& f : tower_rounds)
         if (f.arrival > tick && f.arrival <= tick + shot.impact) needed -= f.damage;
     if (needed <= damage + .01) return false;
-    // At the far rim a 16-point opener plus a second full blast,
-    // one runner and one scout shot only totals 74. If one clear step
-    // reaches 17, take it even while passing a shielded marker.
-    if (paired_gate.active && tick<100 && needed>=74.99 &&
-        damage<17. && tank.hp>48 && !incoming_mortar_targets(tank,5) &&
-        std::none_of(enemies.begin(),enemies.end(),[&](const Tank& e){
-            return e.role=="assault" && distance(origin,e.pos)<4.;
-        })) {
-        double yaw=tank.heading;
-        drive_step(direction,yaw,next_move_speed(tank,false));
-        const Vec next=origin+drive_step(direction,yaw,tank.speed);
-        if (free_point(next,.385) && !enemy_blocks_path(tank,next) &&
-            mortar_damage_at(distance(next,tower.pos)-9.)>=17.05)
-            return true;
-    }
     int rounds = 0;
     for (const Tank& ally : allies) {
         if (ally.role != "assault" || ally.hp <= 16) continue;
@@ -242,5 +223,3 @@ inline bool Bot::improve_first_blast(const Tank& tank, Vec origin, Vec direction
     }
     return false;
 }
-
-}  // namespace zcy

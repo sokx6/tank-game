@@ -1,9 +1,5 @@
 #pragma once
 
-#include "../bot.hpp"
-
-namespace zcy {
-
 // A stationary scout with no firing lane can keep looking through a wall
 // after the runner disappears. Spend one reload moving to an actual bend.
 inline bool Bot::release_idle_scout(const Tank& scout, Vec& waypoint) {
@@ -28,5 +24,3 @@ inline bool Bot::release_idle_scout(const Tank& scout, Vec& waypoint) {
     waypoint = idle_scout_bend;
     return true;
 }
-
-}  // namespace zcy
