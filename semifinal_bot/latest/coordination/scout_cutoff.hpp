@@ -46,18 +46,53 @@ inline bool Bot::scout_cutoff(const Tank& scout, const Tank*& threat, const Tank
     };
     // Intercept from a shoulder of the runner. On a shared approach,
     // reach the pursuer before it can pin our assault against a corner.
+    // Take the inside line before a runner reaches our tower.
+    // Lead along its velocity and fall back to its present position
+    // when a corner hides the predicted crossing.
+    // The blue approach to these gates runs behind cover. Cutting
+    // inside there abandons the flank before the runner can pass.
+    const bool escort_gate = side && (field_name == u8"拓竹·打印工坊" ||
+        field_name == u8"东九·湖光" || field_name == u8"拓竹·双闸货站" ||
+        field_name == u8"喻家山·梧桐道" || field_name == u8"拓竹·线材料仓" ||
+        field_name == u8"珞喻·雨夜车站");
+    if (!escort_gate && tick >= 30 && tick <= 152) {
+        for (const Tank& foe : enemies) {
+            if (foe.role != "assault" || foe.hp <= 0) continue;
+            const double gap = distance(foe.pos,scout.pos);
+            if (gap > 11.) continue;
+            const Vec home = (towers[side].pos-foe.pos).unit();
+            const double lead = std::min(9.,gap*2.9);
+            for (double dt : {lead,lead*.5,0.}) {
+                const Vec cross = foe.pos + foe.velocity*dt;
+                if (!clear_path(foe.pos,cross)) continue;
+                Vec meet = cross + home * (gap < 1.5 ? .7 : 1.2);
+                if (!clear_path(scout.pos,meet)) meet = cross;
+                if (!clear_path(scout.pos,meet)) continue;
+                threat = &foe;
+                waypoint = meet;
+                phase_priority = false;
+                cover = nullptr;
+                return true;
+            }
+        }
+    }
     if (tick >= 34) {
         const bool bridge = !side && field_name == u8"云端·悬空平台";
         const bool wire = side && field_name == u8"拓竹·线材料仓";
         const bool rooftop = side && field_name == u8"光谷·屋顶花园";
-        const bool screen = bridge || rooftop || wire;
+        const bool screen = bridge || rooftop || wire || (tick > 55 && (
+            field_name == u8"拓竹·打印工坊" || field_name == u8"东九·湖光" ||
+            field_name == u8"珞喻·雨夜车站" || field_name == u8"光谷·屋顶花园"));
         if (screen) {
             for (const Tank& hunter : enemies) {
                 if (hunter.role != "scout" || distance(hunter.pos, scout.pos) > 12.) continue;
                 for (const Tank& mate : allies) {
                     if (mate.role != "assault" || distance(hunter.pos, mate.pos) > 6.) continue;
                     const Vec lead = hunter.pos + hunter.velocity * 4.;
-                    Vec goal = lead + (lead-mate.pos).unit() * .88;
+                    // Step into the gap before contact. Once the cars touch,
+                    // stay on the pursuer's rear quarter to free the runner.
+                    const Vec pass = (mate.pos - lead).unit();
+                    Vec goal = lead + pass * (distance(mate.pos, hunter.pos) > 2.4 ? .95 : -.88);
                     if (!clear_path(scout.pos, goal)) goal = hunter.pos;
                     if (!clear_path(scout.pos, goal)) continue;
                     threat = &hunter;

@@ -315,3 +315,85 @@ inline Vec Bot::keep_lane(const Tank& tank, Vec drive, bool boost) const {
 }
 
 }  // namespace zcy
+
+namespace zcy {
+
+// Test the whole turn against a scout that can keep steering. A fixed
+// extrapolation misses the second contact when the scout follows a bend.
+inline Vec Bot::pass_pursuer(const Tank& tank, Vec drive, bool& boost) const {
+    const auto& tower = towers[1-side];
+    if (tick < 28 || tick > 176 || !tower.locks || incoming_mortar_targets(tank,6) ||
+        plan_tower_shot(tank.pos,false,true).impact) return drive;
+    const Tank* guard = nullptr;
+    for (const Tank& other : enemies)
+        if (other.role == "scout" && other.hp > 0 && distance(tank.pos,other.pos) < 6.4)
+            guard = &other;
+    if (!guard) return drive;
+    const Vec front = ((tower.pos - tank.pos).unit() + drive.unit()*.85).unit();
+    const Vec across{-front.y,front.x};
+    const Vec offset = guard->pos - tank.pos;
+    if (dot(offset,front) < -1.5 || !clear_path(tank.pos,guard->pos)) return drive;
+    // Leave a clean crossing alone. Test relative closing speed, not
+    // just range, to avoid steering into the other fork of the route.
+    const Vec relative = guard->velocity - drive.unit() * (.1 * next_move_speed(tank,boost));
+    const bool blind_turn = side && (field_name == u8"拓竹·打印工坊" ||
+        field_name == u8"东九·湖光" || field_name == u8"拓竹·双闸货站" ||
+        field_name == u8"喻家山·梧桐道" || field_name == u8"拓竹·线材料仓" ||
+        field_name == u8"珞喻·雨夜车站");
+    const double horizon = blind_turn ? 9. : 6.;
+    if (offset.length() > (blind_turn ? 2. : 1.45) &&
+        segment_distance(offset, offset+relative*horizon) > (blind_turn ? 1.45 : .94)) return drive;
+    const bool sprint = boost || (tank.boost_cooldown <= 1 && offset.length() < 2.6);
+    const double pace = next_move_speed(tank,sprint);
+    const double range = distance(tank.pos,tower.pos);
+    auto rollout = [&](Vec command, bool cut) {
+        Vec pos = tank.pos, hunter = guard->pos;
+        double yaw = tank.heading, pursuit = guard->heading;
+        double cost = 0., sight = 0.;
+        for (int t = 0; t < 11; ++t) {
+            const Vec step = drive_step(command, yaw, std::max(2.5,pace-.05625*t));
+            Vec dest = drive_position(pos,step);
+            const Vec goal = pos + (cut ? front * 1.25 : Vec{});
+            Vec chase = drive_step((goal-hunter).unit(), pursuit, std::max(2.5,guard->speed-.05625*t));
+            Vec block = drive_position(hunter,chase);
+            const double gap = segment_distance(pos-hunter,dest-block);
+            if (gap < .765 && dot(dest-pos,hunter-pos) > 0.) {
+                dest = pos;
+                cost += 1.8;
+            }
+            if (distance(block,dest) < .765) block = hunter;
+            cost += .46*std::max(0.,1.65-distance(dest,block));
+            for (const Shot& shot : shots) {
+                Vec b = shot.pos + shot.dir*(1.2*t);
+                if (segment_distance(b-pos,b+shot.dir*1.2-dest) < .6) cost += 32.;
+            }
+            for (const auto* cars : {&allies,&enemies})
+                for (const Tank& car : *cars) {
+                    if (car.id == tank.id || car.id == guard->id) continue;
+                    Vec c = car.pos + car.velocity*std::min(t,4);
+                    if (segment_distance(pos-c,dest-c) < .77) cost += 3.;
+                }
+            pos = dest;
+            hunter = block;
+            if ((t == 5 || t == 10) && plan_tower_shot(pos,false,true).impact) sight += 4.;
+        }
+        return 2.*(range-distance(pos,tower.pos)) + sight - cost +
+               std::min(2.,distance(pos,hunter)) + 2.4*dot(pos-tank.pos,drive);
+    };
+    auto score = [&](Vec cmd) {
+        double a = rollout(cmd,false), b = rollout(cmd,true);
+        return .65*std::min(a,b) + .35*std::max(a,b);
+    };
+    Vec best = drive;
+    double value = score(drive) + .55;
+    for (int i = -7; i <= 7; ++i) {
+        const double angle = i*PI/12.;
+        const Vec cmd = front*std::cos(angle)+across*std::sin(angle);
+        const double v = score(cmd);
+        if (v > value) { best = cmd; value = v; }
+    }
+    boost = sprint;
+    return best;
+}
+
+}  // namespace zcy
