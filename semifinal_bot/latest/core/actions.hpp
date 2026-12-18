@@ -6,6 +6,32 @@ namespace zcy {
 
 inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, const Tank* cover_target,
         bool phase_priority) {
+    // Cut in on the tower side of a visible runner before committing
+    // the spare scout to the siege. Keep existing defense and escort orders.
+    if (tank.role == "scout" && !threat && !cover_target && tank.hp > 16 &&
+        tick >= 30 && towers[1-side].hp > 32) {
+        const bool bridge = field_name == u8"云端·悬空平台";
+        const bool lake = field_name == u8"东九·湖光";
+        const bool grass = field_name == u8"喻园·折线草廊";
+        if (bridge || lake || grass) {
+            // The bridge funnels runners late. On the lake a scout must
+            // leave the bank sooner to cut off the opposite approach.
+            const Vec home = towers[side].pos;
+            for (const Tank& runner : enemies) {
+                if (runner.role != "assault" || runner.hp <= 0) continue;
+                const double gap = distance(tank.pos, runner.pos);
+                if (gap > (lake ? 10. : 7.) ||
+                    distance(runner.pos, home) > (bridge ? 14. : 19.5)) continue;
+                const Vec lead = runner.pos + runner.velocity * std::min(5., gap * 1.7);
+                Vec block = lead + (home - lead).unit() * 1.05;
+                if (!clear_path(tank.pos, block)) block = runner.pos;
+                if (!clear_path(tank.pos, block) || incoming_mortar_targets(tank, 5)) continue;
+                threat = &runner;
+                waypoint = block;
+                break;
+            }
+        }
+    }
     const Tank* pursuer = threat ? nullptr : siege_pursuer(tank);
     const Tank* guard = threat ? nullptr : approaching_guard(tank);
     const Tank* pressure = guard ? guard : pursuer;
