@@ -6,14 +6,16 @@ namespace zcy {
 
 // The raised platform has two separate attack lanes. Take the open
 // one before a long chase can pull the scout back across the bridge.
-// In the grass corridor, break off only for a healthy moving runner
-// or when the heavy is within one scout hit of destruction.
+// In the grass corridor the blue scout can take the outer lane early.
+// Red still checks that leaving the interception is worthwhile.
 inline bool Bot::reinforce_siege(const Tank& scout, Vec& lane) {
     const bool platform = field_name == u8"云端·悬空平台";
     const bool corridor = field_name == u8"喻园·折线草廊";
     const bool lake = field_name == u8"东九·湖光";
     const bool gallery = field_name == u8"青年园·月下回廊";
-    if (!platform && !corridor && !lake && !gallery) return false;
+    const bool storage = field_name == u8"拓竹·线材料仓";
+    const bool roof = field_name == u8"光谷·屋顶花园";
+    if (!platform && !corridor && !lake && !gallery && !storage && !roof) return false;
     const Tower& target = towers[1-side];
     const Tower& home = towers[side];
     const auto cancel = [&]() { reinforce_until = -1; return false; };
@@ -21,12 +23,27 @@ inline bool Bot::reinforce_siege(const Tank& scout, Vec& lane) {
     const bool committed = tick < reinforce_until;
     const bool has_lane = plan_tower_shot(scout.pos, false, true).impact;
     if (!committed) {
-        if (tick < 55 || tick > 145 || target.locks < 2 ||
+        // On the split upper route a scout has to turn before it is
+        // pulled back through the bend. Allow the hand-off after lock two.
+        const bool split_lane = storage || roof || (corridor && side == 1);
+        if (tick < 55 || tick > (split_lane ? 170 : 145) ||
+            target.locks < (split_lane ? 1 : 2) ||
             distance(scout.pos, target.pos) > 21. || has_lane) return false;
         const bool needs_relief = std::none_of(allies.begin(), allies.end(), [&](const Tank& ally) {
             return ally.role == "heavy" && (!corridor || ally.hp > 16);
         });
-        if (!platform && !needs_relief) {
+        if (storage) {
+            // The top lane can cost the runner two direct hits before
+            // its next reload. Move up while it still has a firing lane.
+            const bool runner_safe = std::any_of(allies.begin(), allies.end(), [](const Tank& ally) {
+                return ally.role == "assault" && ally.hp > 48;
+            });
+            if (runner_safe) return false;
+        } else if (roof) {
+            // A scout returning to defend cannot replace the lost mortar
+            // from the opposite roof. Rejoin on a deficit of more than a shot.
+            if (home.hp + 16 >= target.hp) return false;
+        } else if (!platform && !(corridor && side == 1) && !needs_relief) {
             if (!corridor) return false;
             const bool chasing = std::any_of(enemies.begin(), enemies.end(), [&](const Tank& foe) {
                 return foe.role == "assault" && foe.hp > 48 && distance(foe.pos, scout.pos) < 5. &&

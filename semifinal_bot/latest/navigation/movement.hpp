@@ -167,7 +167,12 @@ inline Vec Bot::movement(const Tank& tank, Vec waypoint, bool boost, const Tank*
         tower_distance < 19.5;
     const bool narrow_pass = tank.role == "assault" &&
         (field_name == u8"拓竹·双闸货站" || field_name == u8"青年园·月下回廊");
-    const int collision_horizon = !enemies.empty() && (station_crossing || narrow_pass) ? 3 : horizon;
+    // In the parallel warehouse lanes the assault changes direction
+    // at the corner. Avoid projecting its escorts across the full lane.
+    const bool storage_turn = tank.role == "assault" && field_name == u8"拓竹·线材料仓";
+    const bool bridge_turn = tank.role == "heavy" && field_name == u8"云端·悬空平台";
+    const int collision_horizon = !enemies.empty() &&
+        (station_crossing || narrow_pass || storage_turn || bridge_turn) ? 3 : horizon;
     // In the grass corridor a scout can follow a wounded heavy through
     // the whole approach. Price the next aimed shot before it is fired.
     const bool exposed_heavy = tank.role == "heavy" && field_name == u8"喻园·折线草廊" &&
