@@ -40,9 +40,6 @@ inline Defense Bot::plan_defense() {
             double approach = std::max(0.0, gap - (heavy ? 9.0 : 12.5)) / ally.speed;
             if (approach > 2.0) continue;
             double shot_damage = heavy ? 28.0 : ally.role == "assault" ? 24.0 : 16.0;
-            const bool urgent_assault_intercept = enemy.hp <= shot_damage || gap <= 2.6 || tower_gap <= 4.5;
-            // Keep routine tower defense with the scout or heavy so the assault can reach its siege lane.
-            if (ally.role == "assault" && !urgent_assault_intercept) continue;
             int shots_needed = int(std::ceil(enemy.hp / shot_damage));
             double flight = heavy ? 1.0 : std::min(gap, 12.5) / 12.0;
             Vec bearing = enemy.pos - ally.pos;
@@ -50,6 +47,16 @@ inline Defense Bot::plan_defense() {
             double kill_time = std::max({approach, ally.reload / 10.0, turn / (2 * PI)}) + flight +
                 (shots_needed - 1) * (heavy ? 3.5 : 1.5);
             if (kill_time >= std::min(8.0, home_time)) continue;
+            // The assault is the main source of sustained direct tower damage.
+            // A nearby enemy alone is not enough reason to pull it off its lane:
+            // only interrupt for a fast finishing shot or an enemy already at
+            // point-blank range of the home tower. Routine defense stays with
+            // the scout or heavy.
+            if (ally.role == "assault") {
+                const bool fast_finish = enemy.hp <= shot_damage && kill_time <= 2.4 && gap <= 8.0;
+                const bool tower_emergency = tower_gap <= 3.2 && kill_time <= 2.8 && gap <= 5.0;
+                if (!fast_finish && !tower_emergency) continue;
+            }
             double dps = mortar ? 9.0 : enemy.role == "assault" ? 10.7 : 6.7;
             Vec to_home = home - enemy.pos;
             double aim_error = std::abs(angle_difference(std::atan2(to_home.y, to_home.x), enemy.turret));

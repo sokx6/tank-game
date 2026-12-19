@@ -16,6 +16,21 @@ inline TowerShot Bot::plan_tower_shot(Vec origin, bool heavy, bool check_units, 
             double best_gain = 0;
             for (const Tank& enemy : enemies) {
                 Vec future = enemy.pos + enemy.velocity * impact;
+                // A close marker brakes or turns with our hull. Project the
+                // first two steps as well, but keep the original full-damage
+                // arrival frame and do not delay release to turn the gun.
+                if (launching && enemy.role == "scout" && !enemy.shielded &&
+                    enemy.hp <= 16 && distance(origin,enemy.pos) <= 2.15 &&
+                    distance(future,center) > 2.9) {
+                    const Vec near = enemy.pos + enemy.velocity * 2.;
+                    const Vec point = center + (near-center).unit() * .46;
+                    const Vec ray = point-origin;
+                    const double r = ray.length();
+                    if (r >= 1. && r <= 9. && distance(point,near) <= 2.45 &&
+                        1 + std::max(5,int(std::ceil(r/.9))) == impact &&
+                        std::abs(angle_difference(std::atan2(ray.y,ray.x),launching->turret)) <= PI/5)
+                        return {point,impact};
+                }
                 Vec candidate = center + (future - center).unit() * 0.46;
                 double reach = distance(origin, candidate);
                 if (reach < 1 || reach > 9 || distance(candidate, future) > 2.45) continue;

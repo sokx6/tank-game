@@ -23,6 +23,8 @@ inline Json Bot::decide(const Json& message) {
     counterattack = false;
     for (const Tank& tank : allies) {
         if (tank.role != "scout") continue;
+        chase = intercept_mortar(tank);
+        if (chase.target) break;
         if (release_idle_scout(tank,scout_lane)) {
             joining_volley = phase_priority = true;
             break;
@@ -82,11 +84,15 @@ inline Json Bot::decide(const Json& message) {
         }
         const ScoutCover escort = plan_scout_cover(tank);
         bool attacker_under_pressure = false;
-        if (escort.target && siege_assault && !home_tower_is_urgent) {
+        if (escort.target && siege_assault) {
             const double gap = distance(escort.target->pos, siege_assault->pos);
+            const double support_eta = distance(tank.pos, escort.waypoint) * 10.0 /
+                std::max(2.5, tank.speed);
+            const bool immediate_scout_threat = escort.target->role == "scout" &&
+                !escort.target->shielded && gap <= 3.0 && support_eta <= 16.0;
             attacker_under_pressure = gap <= 4.2 &&
                 clear_shot(escort.target->pos, siege_assault->pos) &&
-                distance(tank.pos, escort.waypoint) <= 4.0;
+                support_eta <= 16.0 && (!home_tower_is_urgent || immediate_scout_threat);
         }
         chase = attacker_under_pressure ? escort : intercept_sieger(tank);
         if (!chase.target) chase = escort;

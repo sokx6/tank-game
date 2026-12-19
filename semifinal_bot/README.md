@@ -152,7 +152,7 @@ python -X utf8 semifinal_bot/tools/site_ops.py official <提交编号>
 
 `practice` 设置日常出战版本，`official` 由队长提交正式测评版本。两者独立，正式测评按官网赛程锁版。每次执行 `upload`，脚本都会比对本地包与官网提交的 SHA-256 和入口，自动切到该提交并回读核验日常与正式选择。重复执行同一包会复用已有提交，可用于上传成功但切换中断后的恢复。已入队系列沿用入队时锁定的版本。
 
-### 主动挑战后恢复 V350
+### 主动挑战后恢复日常出战选择
 
 `challenge` 先查名次、额度、锁定与冷却，再临时选择候选。切换前记录当前日常出战提交，官网接受入队后立即恢复并查询确认该提交，无须等 BO11 结束。入队被拒、网络超时和 Ctrl+C 也会执行恢复。挑战 POST 只发送一次，超时后先查询官网，避免重复消耗额度。手动指定其他版本时，可用 `practice <提交编号>` 设为新的日常出战。
 
@@ -169,9 +169,9 @@ uv run --offline --with requests --with websocket-client python -X utf8 semifina
 uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/site_ops.py restore-defense
 ```
 
-复测时优先第五轮前五中输掉系列的对手，然后是该轮其余系列败局，最后是其他败局。各组内部按[复赛日常 Elo 榜](https://tank.dian.org.cn/semifinal/rankings)从高到低，跳过不可挑战或已主动达标的队伍。查询和入队都带 `--round-five-first`。脚本在临时换版前和入队前再次检查；若优先目标变动，会中止并恢复 V350。
+复测时优先第五轮前五中输掉系列的对手，然后是该轮其余系列败局，最后是其他败局。各组内部按[复赛日常 Elo 榜](https://tank.dian.org.cn/semifinal/rankings)从高到低，跳过不可挑战或已主动达标的队伍。查询和入队都带 `--round-five-first`。脚本在临时换版前和入队前再次检查；若优先目标变动，会中止并恢复原日常出战提交。
 
-每组结束后先核对回执、登记实际出战提交、人工复盘和改版，再从榜首重新检查。完整 BO11 需主动赢到 6 胜且至多 3 负，6 比 4、6 比 5 和 V350 被动应战不计主动达标。
+每组结束后先核对回执、登记实际出战提交、人工复盘和改版，再从榜首重新检查。完整 BO11 需主动赢到 6 胜且至多 3 负，6 比 4、6 比 5 和被动应战不计主动达标。
 
 ```powershell
 python -X utf8 semifinal_bot/tools/site_ops.py retest-order --round-five-first
@@ -180,9 +180,9 @@ uv run --offline --with requests --with websocket-client python -X utf8 semifina
 uv run --offline --with requests --with websocket-client python -X utf8 semifinal_bot/tools/loss_retests.py <已结算比赛编号> --submission <实际锁定提交编号>
 ```
 
-目标清单在 `loss_retest_targets.json`，逐组成绩保存在忽略提交的 `.local/semifinal/loss-retests/progress.json`。清单包含第 4 轮有小局失利的 26 队，以及前几轮正式或近期日常曾输掉整组的另外 5 队。统计按队伍去重，V350／1606 单列为防守成绩。仅统计本轮复测登记过的完整系列。历史正式胜场可供参考。
+目标清单在 `loss_retest_targets.json`，逐组成绩保存在忽略提交的 `.local/semifinal/loss-retests/progress.json`。清单包含第 4 轮有小局失利的 26 队，以及前几轮正式或近期日常曾输掉整组的另外 5 队。统计按队伍去重，日常防守成绩按实际锁定提交单列。仅统计本轮复测登记过的完整系列。历史正式胜场可供参考。
 
-从 R2K4RL 起，主动挑战回执按房间码保存在 `.local/semifinal/daily-submission/<房间码>.json`，登记时自动核对提交编号和对手。更早的系列及被动应战仍需核对实际出战，不能把恢复后的 V350 记为主动候选。
+从 R2K4RL 起，主动挑战回执按房间码保存在 `.local/semifinal/daily-submission/<房间码>.json`，登记时自动核对提交编号和对手。更早的系列及被动应战仍需核对实际锁定版本，不能把恢复后的日常提交误记为本场候选。
 
 这些操作不更换正式测评版本。Git 仅本地 commit，暂不 push。脚本测试使用模拟请求，测试不会消耗线上额度。
 

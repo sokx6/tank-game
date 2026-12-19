@@ -49,6 +49,12 @@ class RetestResults(unittest.TestCase):
         self.assertEqual(qualified_opponents(series), {104})
         self.assertEqual(qualified_opponents(series, defense=True), {65})
 
+    def test_latest_daily_submission_is_classified_by_recorded_role(self):
+        series = [dict(opponent=65, passed=True, submission=1836, defense=True),
+                  dict(opponent=104, passed=True, submission=1836, defense=False)]
+        self.assertEqual(qualified_opponents(series), {104})
+        self.assertEqual(qualified_opponents(series, defense=True), {65})
+
     def test_receipt_blocks_wrong_submission_or_opponent(self):
         with tempfile.TemporaryDirectory() as folder, patch("loss_retests.RECEIPTS", Path(folder)):
             proof = dict(phase="queued", reply={"code": "SAMPLE"}, candidate=1664, defender=107)

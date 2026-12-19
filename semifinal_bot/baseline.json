@@ -1,0 +1,34 @@
+{
+  "first": 100,
+  "last": 421,
+  "maps": 10,
+  "games": 1033620,
+  "winner": {
+    "version": "v406",
+    "games": 6420,
+    "wins": 4354,
+    "draws": 50,
+    "losses": 2016,
+    "points": 4379.0,
+    "tower_difference": 156087.75000000047,
+    "win_ticks": 1320549,
+    "red_games": 3210,
+    "blue_games": 3210,
+    "maps": [
+      642,
+      642,
+      642,
+      642,
+      642,
+      642,
+      642,
+      642,
+      642,
+      642
+    ],
+    "point_rate": 0.6820872274143303,
+    "average_tower_difference": 24.312733644859886,
+    "average_winning_ticks": 303.2955902618282
+  },
+  "source_sha256": "c3a041b6d42a3b3fd09f610a901f987faa8c9caba7f7a5577652dfb7aa95489b"
+}

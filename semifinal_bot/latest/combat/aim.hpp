@@ -9,8 +9,9 @@ inline DuelShot Bot::duel_shot(const Tank& tank, Vec origin, const Tank& enemy) 
     // the runner can reverse before impact but cannot move .42 cells
     // under ordinary drive. Aim at its present centre on a clear lane.
     const bool inside_sweep = actual.length() >= .5 && actual.length() <= 1.7;
-    const bool short_mark = tank.role == "scout" && enemy.role == "assault" &&
-        (inside_sweep || (enemy.reversed && actual.length() <= 3.4)) && tank.reload <= 1 &&
+    const bool short_mark = ((tank.role == "scout" && enemy.role == "assault" &&
+        (inside_sweep || (enemy.reversed && actual.length() <= 3.4))) ||
+        (tank.role == "assault" && tank.burst == 1 && inside_sweep)) && tank.reload <= 1 &&
         std::abs(angle_difference(std::atan2(actual.y,actual.x),tank.turret)) <= PI/5 &&
         clear_shot(origin,enemy.pos) && !resource_blocks(origin,enemy.pos,.02);
     for (int pass = 0; pass < 3; ++pass) {

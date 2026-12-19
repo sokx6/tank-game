@@ -9,6 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TARGETS = ROOT / "semifinal_bot/loss_retest_targets.json"
 PROGRESS = ROOT / ".local/semifinal/loss-retests/progress.json"
 RECEIPTS = ROOT / ".local/semifinal/daily-submission"
+# Used only to classify pre-metadata V350 records. New records carry `defense`
+# explicitly because the selected daily submission can change.
 DEFENSE_SUBMISSION = 1606
 
 
@@ -45,9 +47,9 @@ def settled_result(detail, team, submission):
 
 
 def qualified_opponents(series, *, defense=False):
-    """Count each opponent once and keep fixed V350 defense out of candidate results."""
+    """Count each opponent once, using the recorded role for daily defense results."""
     return {row["opponent"] for row in series if row["passed"]
-            and (row["submission"] == DEFENSE_SUBMISSION) == defense}
+            and row.get("defense", row["submission"] == DEFENSE_SUBMISSION) == defense}
 
 
 def check_receipt(result):
@@ -57,17 +59,18 @@ def check_receipt(result):
         raise ValueError("官网房间码无效")
     receipt = RECEIPTS / (room + ".json")
     if not receipt.is_file():
-        return  # Older and incoming games have no saved active challenge receipt.
+        return True  # Older or incoming games have no saved active challenge receipt.
     state = json.loads(receipt.read_bytes())
     if (state.get("phase") != "queued" or state.get("reply", {}).get("code") != room
             or state.get("candidate") != result["submission"]
             or state.get("defender") != result["opponent"]):
         raise ValueError("房间回执与复测提交或对手不一致，须核对实际锁定版本")
+    return False
 
 
 def record_result(detail, team, submission):
     result = settled_result(detail, team, submission)
-    check_receipt(result)
+    result["defense"] = check_receipt(result)
     progress = json.loads(PROGRESS.read_bytes()) if PROGRESS.exists() else {"series": []}
     prior = next((r for r in progress["series"] if r["match"] == result["match"]), None)
     if prior and prior != result:
@@ -104,7 +107,7 @@ def main():
         print(f"主动候选 {len(candidates)}/{len(registered)} 队达标，"
               f"第4轮 {len(candidates & formal)}/{len(formal)}，"
               f"补充对手 {len(candidates - formal)}/{len(registered)-len(formal)}。"
-              f"V350 防守另有 {len(defenses)} 队达标。")
+              f"日常防守另有 {len(defenses)} 队达标。")
         for ident, row in registered.items():
             series = [r for r in history if r["opponent"] == ident]
             print(ident, row["name"], "候选达标" if ident in candidates else

@@ -54,14 +54,39 @@ class RoundSixTest(unittest.TestCase):
             return {"match": self.match, "rounds": [{}] * self.match["games"]}
         self.fail(f"Unexpected URL {path}")
 
-    def send(self, opponent=64):
+    def send(self, opponent=64, **options):
         with (patch.object(r6.site, "get_json", side_effect=self.get),
               patch.object(r6.site, "verify_ranked_candidate") as check,
               patch.object(r6, "changed_sources", return_value=[]),
               patch.object(r6.time, "time", return_value=r6.START+1)):
-            reply = r6.challenge(self.session, 1963, opponent)
+            reply = r6.challenge(self.session, 1963, opponent, **options)
             check.assert_called_once_with(self.candidate)
             return reply
+
+    def test_named_opponent_keeps_live_checks_and_single_post(self):
+        self.send(34, named_opponent="卡了")
+        self.assertEqual(r6.receipt("SAMPLE")["named_opponent"], "卡了")
+        self.assertEqual(self.session.post.call_count, 1)
+        self.assertEqual(self.session.post.call_args.kwargs["json"], {"defender": 34})
+        self.session.put.assert_not_called()
+
+    def test_named_opponent_rejects_mismatch_and_change_before_queue(self):
+        for change in ("wrong_name", "locked", "rank", "renamed", "quota"):
+            with self.subTest(change=change):
+                last = deepcopy(self.board)
+                if change == "locked":
+                    last["challenge"]["locked"] = [34]
+                elif change == "rank":
+                    last["rows"][1]["rank"] = 12
+                elif change == "renamed":
+                    last["rows"][1]["name"] = "改名"
+                elif change == "quota":
+                    last["challenge"]["quota"]["pairs"] = {"34": 10}
+                self.boards = [self.board, last]
+                with self.assertRaises(r6.site.ChallengeBlocked):
+                    self.send(34, named_opponent="茶茶" if change == "wrong_name" else "卡了")
+        self.session.post.assert_not_called()
+        self.session.put.assert_not_called()
 
     def test_formal_priority_skips_busy_and_uses_no_old_wins(self):
         self.assertEqual(len(set(r6.OPPONENTS)), 25)

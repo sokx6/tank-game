@@ -8,8 +8,22 @@ inline Vec Bot::movement(const Tank& tank, Vec waypoint, bool boost, const Tank*
     const bool mortar_run = tank.role == "heavy" && towers[1-side].locks == 3 &&
         tank.hp > 48 && tower_distance > 11.5 && tower_distance <= 17.25 &&
         plan_tower_shot(waypoint, true, false).impact && clear_path(tank.pos, waypoint);
+    // The opening attack is useful only while the nearest scout has not
+    // already formed a direct firing lane.  Replays show the assault hull
+    // continuing its straight run after a scout is aimed from roughly four
+    // to five grids away, then entering contact with no time to sidestep.
+    // Treat that situation as a normal movement problem so the incoming-fire
+    // score can choose a lateral step without cancelling the siege plan.
+    const bool aimed_scout = tank.role == "assault" && std::any_of(
+        enemies.begin(), enemies.end(), [&](const Tank& enemy) {
+            if (enemy.role != "scout" || enemy.hp <= 0) return false;
+            const double gap = distance(enemy.pos, tank.pos);
+            if (gap < 0.5 || gap > 5.4 || !clear_shot(enemy.pos, tank.pos)) return false;
+            const Vec muzzle{std::cos(enemy.turret), std::sin(enemy.turret)};
+            return dot(muzzle, (tank.pos - enemy.pos).unit()) > 0.78;
+        });
     const bool opening_run = tick < 115 && tank.role == "assault" && tank.hp > 48 &&
-        !plan_tower_shot(tank.pos, false, false).impact;
+        !aimed_scout && !plan_tower_shot(tank.pos, false, false).impact;
     if (remaining > 0.5) {
         const Tank* blocker = nullptr;
         double nearest = INF;

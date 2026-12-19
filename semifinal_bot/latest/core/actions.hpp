@@ -62,7 +62,16 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
     if (recovering && shots.empty() && artillery.empty() && !pressure &&
         distance(waypoint, tank.pos) > .55)
         direction = (waypoint - tank.pos).unit();
-    if (!threat && tank.role != "scout" && shots.empty() && artillery.empty())
+    const bool direct_shot_imminent = moving_threat && moving_threat->reload_known &&
+        moving_threat->reload <= 2 && distance(tank.pos, moving_threat->pos) < 4.2;
+    const bool close_scout_dodge = tank.role == "assault" && std::any_of(
+        enemies.begin(), enemies.end(), [&](const Tank& enemy) {
+            return enemy.role == "scout" && enemy.hp > 0 &&
+                distance(tank.pos, enemy.pos) <= 3.25;
+        });
+    if ((!threat || close_scout_dodge) && (!direct_shot_imminent || close_scout_dodge) &&
+        tank.role != "scout" &&
+        shots.empty() && artillery.empty())
         direction = escape_contact(tank, direction, boost);
     if (staging && shots.empty() && artillery.empty()) {
         const Vec delta = waypoint - tank.pos;
@@ -116,8 +125,48 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
     if (tank.role != "scout" && !threat && !waiting_gate && !lane_packs.empty() &&
         shots.empty() && artillery.empty())
         direction = lane_step(tank,direction,boost);
+    // Once the assault hull has a clear lane to the enemy tower, keep the
+    // waypoint chosen by the siege planner. The bridge, intercept, and lane
+    // helpers above are useful for a real blocker, but they could otherwise
+    // replace a valid attack lane with a defensive detour for several reload
+    // cycles. Re-run the normal collision and incoming-fire scan without a
+    // pursuer so the hull still sidesteps obstacles and projectiles while
+    // continuing to make progress toward the tower.
+    const bool assault_lane_commit = tank.role == "assault" && !threat &&
+        !cover_target && !tank.burst && shots.empty() && artillery.empty() &&
+        tank.hp > 40 && distance(tank.pos, towers[1-side].pos) > 13.55 &&
+        (!pursuer || distance(tank.pos, pursuer->pos) > 3.8) &&
+        (!moving_threat || !moving_threat->reload_known || moving_threat->reload > 2);
+    if (assault_lane_commit) {
+        const Vec lane_direction = movement(tank, waypoint, boost, nullptr, nullptr);
+        if (lane_direction.length() > 0.1) direction = lane_direction;
+    }
     if (tank.role == "scout" && !threat && !cover_target)
         final_pair(tank,direction,boost);
+    // Route refinements above can overwrite the contact dodge selected earlier.
+    // Reapply it at the end of movement planning when a scout is already on
+    // the assault hull or is about to fire. Keep the tower target and firing
+    // decision unchanged while opening one full step of separation.
+    if (tank.role == "assault" && !tank.burst) {
+        const Tank* close_scout = nullptr;
+        double scout_gap = 3.25;
+        for (const Tank& enemy : enemies) {
+            const double gap = distance(tank.pos, enemy.pos);
+            if (enemy.role == "scout" && enemy.hp > 0 && gap <= scout_gap) {
+                close_scout = &enemy;
+                scout_gap = gap;
+            }
+        }
+        // A close scout is also the normal `threat` target.  The earlier
+        // contact dodge is otherwise overwritten by duel movement whenever
+        // threat is set, leaving the assault hull pinned in place while the
+        // scout reloads and fires.  Keep a lateral escape step in that case,
+        // then let the existing duel aim/fire code answer the contact.
+        if (close_scout) {
+            const Vec contact = escape_contact(tank, direction, boost);
+            if (contact.length() > 0.1) direction = contact;
+        }
+    }
     double heading = tank.heading;
     Vec origin = drive_position(tank.pos, drive_step(direction, heading, next_move_speed(tank, boost)));
     for (const auto* group : {&allies, &enemies}) {
@@ -134,6 +183,23 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
     const TowerShot shot = plan_tower_shot(origin, heavy, true, 1, &tank);
     Vec target = shot.impact ? shot.aim : tower.pos;
     const Tank* chosen = threat ? threat : cover_target ? cover_target : pursuer ? pursuer : select_enemy(tank);
+    const Tank* contact_scout = nullptr;
+    double contact_scout_gap = 2.2;
+    if (tank.role == "assault") {
+        for (const Tank& enemy : enemies) {
+            const double gap = distance(origin, enemy.pos);
+            if (enemy.role == "scout" && enemy.hp > 0 && !enemy.shielded &&
+                gap <= contact_scout_gap) {
+                contact_scout = &enemy;
+                contact_scout_gap = gap;
+            }
+        }
+    }
+    // Enemy reload is not always exposed in the strategy observation. At
+    // point-blank range a loaded assault round should punish an unshielded
+    // scout even when its reload state is unknown.
+    const bool urgent_scout_contact = contact_scout != nullptr;
+    if (urgent_scout_contact) chosen = contact_scout;
     double nearest = chosen ? distance(tank.pos, chosen->pos) : INF;
     bool tower_available = shot.impact && tower.shield <= shot.impact;
     // An attacker may use a long shield window for a duel if it can reload for the opening.
@@ -158,6 +224,16 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
     if (!threat && !heavy && !cover_target && !pinned) duel = escort_shot(tank, origin, shot.impact > 0, reserve_for_tower);
     bool escort = duel.damage > 0;
     if (!escort && chosen) duel = duel_shot(tank, origin, *chosen);
+    // A non-shielded scout inside contact range is an immediate duel target,
+    // even if its hidden reload state cannot be read. Keep tower priority at
+    // normal ranges and punish the rush while moving out of contact.
+    if (urgent_scout_contact) {
+        const DuelShot counter = duel_shot(tank, origin, *contact_scout);
+        if (counter.impact > 0 && counter.damage > 0) {
+            duel = counter;
+            escort = false;
+        }
+    }
     // A mortar loaded just before reaching the tower gets only one of these
     // two shots. Breaking out pays off if this shell can remove the blocker
     // or the tank is within one hostile salvo of being destroyed.
@@ -174,10 +250,11 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
         duel.impact > 0 && duel.damage >= chosen->hp;
     const bool burst_finish = close_fire && !escort && tank.skill_ready && duel.damage > 0 && nearest <= 2.2 &&
         close_fire->hp <= 2 * duel.damage && close_fire->reload > duel.impact + 3;
-    const bool break_pursuit = pursuer && !pursuer->shielded && duel.impact > 0 &&
+    const bool break_contact = urgent_scout_contact && duel.impact > 0 && duel.damage > 0;
+    const bool break_pursuit = break_contact || (pursuer && !pursuer->shielded && duel.impact > 0 &&
         (!shot.impact || tower.shield > shot.impact) &&
         (heavy || pinned || quick_elimination || burst_finish || enemy_blocks_path(tank, waypoint) ||
-         (tank.role != "assault" && tank.hp <= 48));
+         (tank.role != "assault" && tank.hp <= 48)));
     bool engage = duel.total_damage > 0 &&
         (escort || surrounded || blocking_mortar || threat || quick_elimination ||
          break_pursuit || cover_target || !reserve_for_tower);
@@ -212,7 +289,7 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
     }
     if (heavy && reaching_volley == tick && !threat && !surrounded && !blocking_mortar)
         engage = false;
-    if ((phase_priority || tank.burst || advancing) && tower_available && !threat) engage = false;
+    if ((phase_priority || tank.burst || advancing) && tower_available && !threat && !break_contact) engage = false;
     if (engage) {
         target = duel.aim;
     } else if (cover_target && !tower_available) {
@@ -281,11 +358,34 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
     }
     if (gate) { engage = false; target = opening; }
     if (reentering && !tower_available) target = trail_pos;
+    SmokePlan smoke;
+    if (heavy && !gate && !waiting_gate && !tower_available && duel.total_damage <= 0)
+        smoke = defensive_smoke(tank, origin);
+    if (smoke.valid) {
+        target = smoke.point;
+        engage = false;
+    }
     const bool waiting_for_lane = tank.role == "scout" && phase_priority &&
         finish_lane_tick == tick && !tower_available;
     if (waiting_for_lane) {
         target = tower.pos;
         engage = false;
+    }
+    // The second round fires automatically, even while the ordinary
+    // reload counter is still high. A tower or gate burst has no mark.
+    if (tank.role == "assault" && tank.burst > 0 && tick + tank.burst == burst_contact_due) {
+        for (const Tank& foe : enemies) {
+            if (foe.id != burst_contact_id || foe.shielded || distance(origin,foe.pos) > 3.5) continue;
+            Tank follow = tank;
+            follow.reload = tank.burst;
+            const DuelShot second = duel_shot(follow,origin,foe);
+            if (!second.impact) break;
+            const Vec ray = second.aim-origin;
+            if (std::abs(angle_difference(std::atan2(ray.y,ray.x),tank.turret)) > tank.burst*PI/5 + 1e-5)
+                break;
+            target = second.aim;
+            break;
+        }
     }
     double gap = distance(origin, target);
     bool fire = probe_shot || gate || blocked_by_grass || (engage ? duel.total_damage > 0 : tower_available);
@@ -332,8 +432,13 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
         (chosen && chosen->hp > 24 && chosen->hp <= 48));
     bool burst = tank.role == "assault" && tank.skill_ready && fire && tank.reload <= 1 &&
         (gate ? gate->hp > 24 : engage ? duel_burst : hp_until_lock > 16.0);
+    if (burst && can_release && engage && !gate && !escort && !early_volley &&
+        chosen && !chosen->shielded && distance(origin,chosen->pos) < 2.6) {
+        burst_contact_id = chosen->id;
+        burst_contact_due = tick + 4;
+    }
     if (shield && isolated_round(tank,origin)) shield = false;
-    result["skill"] = Json(shield || burst);
+    result["skill"] = Json(shield || burst || smoke.valid);
     // Follow-up rounds are automatic and bypass the offer scheduler.
     if (tank.role == "assault" && tank.burst == 1 && tower_available &&
         !engage && !gate && std::abs(angle_difference(aim,tank.turret)) <= PI/5+1e-5)

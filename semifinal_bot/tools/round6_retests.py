@@ -86,8 +86,16 @@ def order(board=None):
         yield rank, team, name, status
 
 
-def check_order(session, opponent):
-    pending = order(site.get_json(session, site.STANDINGS))
+def check_order(session, opponent, named_opponent=None):
+    board = site.get_json(session, site.STANDINGS)
+    if named_opponent is not None:
+        if opponent not in OPPONENTS or history.targets()[opponent]["name"] != named_opponent:
+            raise site.ChallengeBlocked("指定队名与第六轮败局记录不符")
+        own, rival = site.check_challenge(board, TEAM, opponent, retest_loss=True)
+        if rival["name"].replace("\u200b", "").strip() != named_opponent or rival["rank"] >= own["rank"]:
+            raise site.ChallengeBlocked("指定对手名称已变化或未排在本队之前")
+        return
+    pending = order(board)
     first = next((team for _, team, _, reason in pending if not reason), None)
     if first is None:
         raise site.ChallengeBlocked("暂无可复测的对手")
@@ -103,7 +111,7 @@ def selections(session, candidate):
     return row, sorted(r["id"] for r in rows if r.get("activated_at"))
 
 
-def challenge(session, candidate, opponent):
+def challenge(session, candidate, opponent, *, named_opponent=None):
     """Use the selected daily submission, without any activation PUT or POST retry."""
     with site.daily_operation():
         last = site.DAILY_CONTROL / "last.json"
@@ -119,7 +127,7 @@ def challenge(session, candidate, opponent):
                     raise site.ChallengeBlocked("请先复盘上一组，上传并启用下一版候选")
         if site.get_json(session, "/api/me")["user"]["id"] != TEAM:
             raise site.ChallengeBlocked("不是本队账号")
-        check_order(session, opponent)
+        check_order(session, opponent, named_opponent)
         row, official = selections(session, candidate)
         entry = re.fullmatch(r"v([1-9]\d*)/main\.cpp", row.get("entrypoint", ""))
         if not entry or int(entry[1]) <= 440 or row.get("runtime_passed") == 0:
@@ -131,10 +139,12 @@ def challenge(session, candidate, opponent):
         if (frozen != official or current["sha256"] != row["sha256"]
                 or current["entrypoint"] != row["entrypoint"] or current.get("runtime_passed") == 0):
             raise site.ChallengeBlocked("检查期间提交发生变化")
-        check_order(session, opponent)
+        check_order(session, opponent, named_opponent)
         state = dict(candidate=candidate, defense=candidate, defender=opponent,
                      started_at=time.time(), phase="sending", restored=False,
                      retest_loss=True, evaluation_round=6, official=official)
+        if named_opponent is not None:
+            state["named_opponent"] = named_opponent
         site.save_daily_operation(state)
         try:
             response = session.post(site.BASE + "/api/team/rehearsal/challenges",
@@ -197,6 +207,7 @@ def main():
     one = commands.add_parser("challenge", help="按当前日常提交主动挑战一组")
     one.add_argument("submission", type=int)
     one.add_argument("opponent", type=int)
+    one.add_argument("--named-opponent", help="用户点名复测时填完整队名，仍核验第六轮败局、实时名次及可用状态")
     commands.add_parser("record", help="登记本次主动复测结果").add_argument("match")
     args = parser.parse_args()
     if not args.action:
@@ -205,7 +216,7 @@ def main():
         if args.action == "order":
             return show(site.get_json(session, site.STANDINGS))
         if args.action == "challenge":
-            result = challenge(session, args.submission, args.opponent)
+            result = challenge(session, args.submission, args.opponent, named_opponent=args.named_opponent)
         else:
             result = record(session, args.match)
         print(json.dumps(result, ensure_ascii=False))

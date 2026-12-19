@@ -159,6 +159,13 @@ struct ScoutCover {
     Vec waypoint;
 };
 
+struct SmokePlan {
+    Vec point;
+    double range = 0;
+    double value = 0;
+    bool valid = false;
+};
+
 struct Interception {
     int assigned = -100, damaged = 0, retry_after = 0;
     double lowest_hp = 0;
@@ -207,6 +214,7 @@ class Bot {
     std::map<int, FriendlyFlight> planned_flights;
     std::map<int, History> history;
     std::map<int, History> last_seen_enemy;
+    int burst_contact_id = -1, burst_contact_due = -1;
     Tower towers[2];
     double damage_rate[2] = {0, 0};
     double previous_hp[2] = {-1, -1};
@@ -313,6 +321,9 @@ class Bot {
     Vec resume_bridge(const Tank& tank, Vec preferred, bool boost);
     ScoutCover shadow_turn(const Tank& scout);
     ScoutCover pin_runner(const Tank& scout);
+    ScoutCover intercept_mortar(const Tank& scout);
+    int mortar_contact = -100, mortar_progress = -100;
+    double mortar_health = 0;
     ScoutCover finish_runner(const Tank& scout);
     int pursuit_until = -100, pursuit_seen = -100;
     ScoutCover finish_in_grass(const Tank& scout);
@@ -365,6 +376,8 @@ class Bot {
     Vec scout_screen(const Tank& scout, const std::vector<Vec>& assigned) const;
 
     ScoutCover plan_scout_cover(const Tank& scout) const;
+
+    SmokePlan defensive_smoke(const Tank& heavy, Vec origin) const;
 
     // Aim for the approach to our tower. Replan from actual observations on
     // every tick, especially as the assault rounds a wall or passes the scout.
@@ -520,9 +533,11 @@ public:
 #include "coordination/mark_split_heavy.hpp"
 #include "coordination/meet_center.hpp"
 #include "coordination/pin_runner.hpp"
+#include "coordination/intercept_mortar.hpp"
 #include "coordination/replace_early_loss.hpp"
 #include "coordination/return_to_runner.hpp"
 #include "coordination/scout.hpp"
+#include "coordination/smoke_screen.hpp"
 #include "coordination/scout_race.hpp"
 #include "coordination/second_mark.hpp"
 #include "coordination/shadow_turn.hpp"

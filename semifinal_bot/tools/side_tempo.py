@@ -93,7 +93,7 @@ def sources(args):
         return
     roster = targets()
     for entry in json.loads(PROGRESS.read_bytes())["series"]:
-        if (entry["submission"] == DEFENSE_SUBMISSION) != args.defense:
+        if entry.get("defense", entry["submission"] == DEFENSE_SUBMISSION) != args.defense:
             continue
         if args.submission and entry["submission"] != args.submission:
             continue
