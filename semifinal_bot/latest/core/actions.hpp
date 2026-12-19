@@ -135,7 +135,7 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
     const bool assault_lane_commit = tank.role == "assault" && !threat &&
         !cover_target && !tank.burst && shots.empty() && artillery.empty() &&
         tank.hp > 40 && distance(tank.pos, towers[1-side].pos) > 13.55 &&
-        (!pursuer || distance(tank.pos, pursuer->pos) > 3.8) &&
+        (!pursuer || distance(tank.pos, pursuer->pos) > 2.4) &&
         (!moving_threat || !moving_threat->reload_known || moving_threat->reload > 2);
     if (assault_lane_commit) {
         const Vec lane_direction = movement(tank, waypoint, boost, nullptr, nullptr);
