@@ -25,11 +25,6 @@ inline Json Bot::decide(const Json& message) {
         if (tank.role != "scout") continue;
         chase = intercept_mortar(tank);
         if (chase.target) break;
-        // Recheck a visible assault vehicle threatening our tower before assigning
-        // the scout to a distant phase or lane objective. The other vehicles keep
-        // their current tower plans, and this is reevaluated each tick after respawn.
-        chase = cut_runner(tank, true);
-        if (chase.target) break;
         if (release_idle_scout(tank,scout_lane)) {
             joining_volley = phase_priority = true;
             break;

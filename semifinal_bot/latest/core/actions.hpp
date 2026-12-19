@@ -184,7 +184,10 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
     Vec target = shot.impact ? shot.aim : tower.pos;
     const Tank* chosen = threat ? threat : cover_target ? cover_target : pursuer ? pursuer : select_enemy(tank);
     const Tank* contact_scout = nullptr;
-    double contact_scout_gap = 2.2;
+    // Treat a scout closing inside this ring as a real firing threat. The
+    // previous contact radius could leave the assault hull tracking the tower
+    // while an enemy scout was already close enough to land the next round.
+    double contact_scout_gap = 2.7;
     if (tank.role == "assault") {
         for (const Tank& enemy : enemies) {
             const double gap = distance(origin, enemy.pos);

@@ -1,18 +1,13 @@
 #pragma once
 
-inline ScoutCover Bot::cut_runner(const Tank& scout, bool tower_guard) {
-    const Tower& enemy_tower = towers[1-side];
-    const TowerShot shot = plan_tower_shot(scout.pos, false, true);
-    if ((shot.impact && (enemy_tower.locks == 0 ||
-         (enemy_tower.hp - enemy_tower.locks * 75.0 <= 10.0 && scout.reload <= 1 &&
-          enemy_tower.shield <= shot.impact))) ||
+inline ScoutCover Bot::cut_runner(const Tank& scout) {
+    if ((towers[1-side].locks == 0 && plan_tower_shot(scout.pos, false, true).impact) ||
         (scout.hp <= 24 && !scout.skill_ready && !scout.shielded)) return {};
     for (const Tank& enemy : enemies) {
         if (enemy.role != "assault" || enemy.shielded) continue;
         const double gap = distance(scout.pos, enemy.pos);
         const Vec home = towers[side].pos - enemy.pos;
         if (home.length() > 21 || gap > 11.5) continue;
-        if (tower_guard && home.length() > 13.85) continue;
         if (gap > 4 && home.length() > 15 &&
             dot(enemy.velocity, home.unit()) < .04 && enemy.id != tracked_sieger) continue;
         const double arrival = std::max(0., gap-1.25) * 10.0 / scout.speed;
@@ -20,8 +15,6 @@ inline ScoutCover Bot::cut_runner(const Tank& scout, bool tower_guard) {
         if (!clear_path(enemy.pos, point)) point = enemy.pos;
         Vec goal;
         if (!cut_off_assault(scout, enemy, point, goal)) continue;
-        if (tower_guard && distance(scout.pos, goal) * 10.0 /
-            std::max(2.5, scout.speed) > 15.0) continue;
         if (tracked_sieger != enemy.id || tick - last_contact > 5 || enemy.hp < tracked_health)
             last_progress = tick;
         if (tick - last_progress > 40 && gap > 3.2) continue;
