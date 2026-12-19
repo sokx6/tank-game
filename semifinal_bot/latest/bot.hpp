@@ -411,7 +411,7 @@ class Bot {
     bool switch_lane(const Tank& scout, Vec& goal, ScoutCover& chase);
     bool return_to_runner(const Tank& scout, Vec& goal, ScoutCover& chase);
 
-    ScoutCover cut_runner(const Tank& scout);
+    ScoutCover cut_runner(const Tank& scout, bool tower_guard = false);
 
     ScoutCover maintain_mark(const Tank& scout);
 
