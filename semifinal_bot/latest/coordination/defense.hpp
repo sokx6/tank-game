@@ -53,7 +53,8 @@ inline Defense Bot::plan_defense() {
             // point-blank range of the home tower. Routine defense stays with
             // the scout or heavy.
             if (ally.role == "assault") {
-                const bool fast_finish = enemy.hp <= shot_damage && kill_time <= 2.4 && gap <= 8.0;
+                const bool fast_finish = enemy.role != "scout" && enemy.hp <= shot_damage &&
+                    kill_time <= 2.4 && gap <= 8.0;
                 const bool tower_emergency = tower_gap <= 3.2 && kill_time <= 2.8 && gap <= 5.0;
                 if (!fast_finish && !tower_emergency) continue;
             }

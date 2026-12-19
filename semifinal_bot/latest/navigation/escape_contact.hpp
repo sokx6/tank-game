@@ -23,8 +23,8 @@ inline Vec Bot::escape_contact(const Tank& tank, Vec preferred, bool boost) {
     const Vec away = (tank.pos - mark->pos).unit();
     const double gap = distance(tank.pos, mark->pos);
     const double closing = dot(mark->velocity - tank.velocity, away);
-    const bool urgent_assault_dodge = tank.role == "assault" && gap <= 2.6 &&
-        (closing > 0.01 || (mark->reload_known && mark->reload <= 2) || gap <= 1.9);
+    const bool urgent_assault_dodge = tank.role == "assault" && gap <= 3.25 &&
+        (closing > 0.01 || (mark->reload_known && mark->reload <= 2) || gap <= 2.6);
     auto& memory = slip_memory[tank.id];
     const bool committed = memory.first >= tick && tick > 0;
     const bool open = plan_tower_shot(tank.pos, heavy, true).impact;

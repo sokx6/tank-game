@@ -48,8 +48,8 @@ inline ScoutCover Bot::plan_scout_cover(const Tank& scout) const {
 
     const Tower& tower = towers[1 - side];
     const TowerShot tower_shot = plan_tower_shot(scout.pos, false, true);
-    if (tower.hp - tower.locks * 75.0 <= 10.0 && tower_shot.impact &&
-        scout.reload <= 1 && tower.shield <= tower_shot.impact) return {};
+    if (tower_shot.impact && scout.reload <= 1 &&
+        tower.shield <= tower_shot.impact) return {};
 
     ScoutCover best;
     double best_value = -INF;
@@ -104,6 +104,144 @@ inline ScoutCover Bot::plan_scout_cover(const Tank& scout) const {
         }
     }
     return best_value >= 0 ? best : ScoutCover{};
+}
+
+inline ScoutCover Bot::protect_assault_from_scout(const Tank& scout) {
+    const Tank* assault = nullptr;
+    for (const Tank& ally : allies)
+        if (ally.role == "assault") assault = &ally;
+    if (!assault || assault->hp <= 0) return {};
+    const Tower& tower = towers[1 - side];
+    const TowerShot tower_shot = plan_tower_shot(scout.pos, false, true);
+    if (tower_shot.impact && scout.reload <= 1 &&
+        tower.shield <= tower_shot.impact) return {};
+
+    ScoutCover best;
+    double best_cost = INF;
+    for (const Tank& enemy : enemies) {
+        if (enemy.role != "scout" || enemy.shielded) continue;
+        const Vec to_assault = assault->pos - enemy.pos;
+        const double danger_gap = to_assault.length();
+        if (danger_gap > 4.1 || !clear_shot(enemy.pos, assault->pos)) continue;
+
+        const double aim = std::atan2(to_assault.y, to_assault.x);
+        const double aim_error = std::abs(angle_difference(aim, enemy.turret));
+        const double incoming = tank_incoming_risk(enemy, assault->pos, 3);
+        const double closing = dot(enemy.velocity - assault->velocity, to_assault.unit());
+        const bool immediate = danger_gap <= 3.5 &&
+            (incoming >= 1.0 || aim_error <= PI / 3.0 || closing > 0.08);
+        const bool pressing = danger_gap <= 4.1 && assault->hp <= 64.0 &&
+            aim_error <= PI / 6.0 && closing > 0.08;
+        if (!immediate && !pressing) continue;
+
+        const double lead = clamp(distance(scout.pos, enemy.pos) * 0.16, 0.0, 2.5);
+        Vec predicted = enemy.pos + enemy.velocity * lead;
+        if (!clear_path(enemy.pos, predicted)) predicted = enemy.pos;
+        const Vec assault_future = assault->pos + assault->velocity * std::min(lead, 2.0);
+        const double max_arrival = enemy.reload_known
+            ? std::min(10.0, std::max(5.0, enemy.reload + 2.0)) : 8.0;
+
+        auto consider = [&](Vec point) {
+            const double range = distance(point, predicted);
+            if (range < 1.2 || range > 4.5 || !free_point(point, 0.42) ||
+                !clear_path(scout.pos, point) || !clear_shot(point, predicted) ||
+                resource_blocks(point, predicted, 0.05) ||
+                distance(point, assault_future) < 1.15) return;
+            const double travel = distance(scout.pos, point) * 10.0 / scout.speed;
+            if (travel > max_arrival) return;
+            const double exposure = tank_incoming_risk(enemy, point, int(travel) + 1);
+            // Prefer a quick crossfire position near normal scout range while
+            // keeping the support vehicle out of the assault hull's path.
+            const double cost = travel + 0.35 * std::abs(range - 3.2) +
+                0.12 * distance(point, assault_future) +
+                exposure * (scout.skill_ready || scout.shielded ? 0.12 : 0.32);
+            if (cost < best_cost) {
+                best_cost = cost;
+                best = {&enemy, point};
+            }
+        };
+
+        consider(scout.pos);
+        const Vec toward = (scout.pos - predicted).unit();
+        const Vec across{-toward.y, toward.x};
+        for (double radius : {2.0, 3.2, 4.4}) {
+            for (double turn : {0.0, 0.7, -0.7, 1.4, -1.4, 2.1, -2.1}) {
+                const Vec radial = toward * std::cos(turn) + across * std::sin(turn);
+                consider(predicted + radial * radius);
+            }
+        }
+    }
+    if (best.target) {
+        protected_assault_scout = best.target->id;
+        scout_support_return_until = -1;
+    } else if (protected_assault_scout >= 0) {
+        // Aiming away, losing the firing lane, or losing the close approach
+        // ends the escort. Rejoin the tower lane for one short reload window.
+        protected_assault_scout = -1;
+        scout_support_return_until = tick + 8;
+    }
+    return best;
+}
+
+inline ScoutCover Bot::pressure_close_assault(const Tank& scout) const {
+    if (scout.hp <= 24.0 && !scout.shielded && !scout.skill_ready) return {};
+    const Tower& target_tower = towers[1 - side];
+    const TowerShot tower_shot = plan_tower_shot(scout.pos, false, true);
+    if ((target_tower.locks == 0 && tower_shot.impact) ||
+        (scout.reload <= 1 && tower_shot.impact &&
+         target_tower.shield <= tower_shot.impact)) return {};
+
+    const Tank* ally_assault = nullptr;
+    for (const Tank& ally : allies)
+        if (ally.role == "assault") ally_assault = &ally;
+    const Vec home = towers[side].pos;
+    ScoutCover best;
+    double best_cost = INF;
+    for (const Tank& enemy : enemies) {
+        if (enemy.role != "assault" || enemy.shielded || enemy.hp <= 0) continue;
+        const double home_gap = distance(enemy.pos, home);
+        const double gap = distance(scout.pos, enemy.pos);
+        if (home_gap > 16.0 || gap > 6.2) continue;
+        const Vec toward_home = (home - enemy.pos).unit();
+        const double closing = dot(enemy.velocity, toward_home);
+        if (home_gap > 13.85 && closing <= 0.06) continue;
+
+        const double eta = std::max(0.0, gap - 2.0) * 10.0 / scout.speed;
+        if (eta > 11.0) continue;
+        Vec predicted = enemy.pos + enemy.velocity * std::min(4.0, eta);
+        if (!clear_path(enemy.pos, predicted)) predicted = enemy.pos;
+        const Vec toward_scout = (scout.pos - predicted).unit();
+        const Vec across{-toward_scout.y, toward_scout.x};
+        const Vec ally_future = ally_assault
+            ? ally_assault->pos + ally_assault->velocity * std::min(eta, 4.0)
+            : home;
+
+        auto consider = [&](Vec point) {
+            const double firing_range = distance(point, predicted);
+            const double travel = distance(scout.pos, point) * 10.0 / scout.speed;
+            if (firing_range < 1.25 || firing_range > 3.4 || travel > 11.0 ||
+                !free_point(point, 0.42) || !clear_path(scout.pos, point) ||
+                !clear_shot(point, predicted) || resource_blocks(point, predicted, 0.05) ||
+                (ally_assault && distance(point, ally_future) < 1.35)) return;
+            const double exposure = tank_incoming_risk(enemy, point, int(travel) + 1);
+            const double cost = travel + 0.65 * std::abs(firing_range - 2.2) +
+                exposure * (scout.skill_ready || scout.shielded ? 0.12 : 0.32) +
+                0.08 * home_gap;
+            if (cost < best_cost) {
+                best_cost = cost;
+                best = {&enemy, point};
+            }
+        };
+
+        consider(scout.pos);
+        for (double radius : {1.6, 2.3, 3.0}) {
+            for (double turn : {0.0, 0.7, -0.7, 1.4, -1.4}) {
+                const Vec radial = toward_scout * std::cos(turn) + across * std::sin(turn);
+                consider(predicted + radial * radius);
+            }
+        }
+    }
+    return best;
 }
 
 inline bool Bot::cut_off_assault(const Tank& scout, const Tank& enemy, Vec predicted, Vec& waypoint) const {

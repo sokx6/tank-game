@@ -391,6 +391,15 @@ class Bot {
     // tower exposed. Stay on the home side and slide around a crossing runner.
     bool screen_assault(const Tank& scout, const Tank& runner, Vec& goal) const;
 
+    // Break an enemy scout's close pressure on the assault hull before the
+    // scouting tank commits to a distant runner or tower lane. The support is
+    // deliberately limited to an active close-range threat.
+    ScoutCover protect_assault_from_scout(const Tank& scout);
+
+    // Let the scout harass an assault that has entered the home-side lane,
+    // while the assault and heavy keep attacking the enemy tower.
+    ScoutCover pressure_close_assault(const Tank& scout) const;
+
     // Continue a productive mark across reloads. A nearby second attacker can
     // be reached during a tower shield without abandoning a finishing shot.
     bool scout_can_end_phase(const Tank& scout, Vec& lane) const;
@@ -399,6 +408,8 @@ class Bot {
     bool scout_replaces_runner(const Tank& scout, const Tank* runner, Vec& lane);
     Vec scout_push_goal;
     int scout_push_until = -1;
+    int protected_assault_scout = -1;
+    int scout_support_return_until = -1;
 
     int return_start = -1, return_seen = -100, return_turn = -100;
     double return_health = 0;

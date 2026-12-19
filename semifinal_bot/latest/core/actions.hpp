@@ -187,7 +187,7 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
     // Treat a scout closing inside this ring as a real firing threat. The
     // previous contact radius could leave the assault hull tracking the tower
     // while an enemy scout was already close enough to land the next round.
-    double contact_scout_gap = 2.7;
+    double contact_scout_gap = 3.25;
     if (tank.role == "assault") {
         for (const Tank& enemy : enemies) {
             const double gap = distance(origin, enemy.pos);
@@ -249,12 +249,15 @@ inline Json Bot::action(const Tank& tank, const Tank* threat, Vec waypoint, cons
     }
     bool blocking_mortar = heavy && !shot.impact && chosen && nearest < 2.4 && !chosen->shielded &&
         (duel.damage >= chosen->hp || (tank.hp <= 32 && duel.damage > 0));
+    const bool selected_scout = chosen && chosen->role == "scout";
     const bool quick_elimination = chosen && !chosen->shielded && nearest < 4.0 &&
-        duel.impact > 0 && duel.damage >= chosen->hp;
+        duel.impact > 0 && duel.damage >= chosen->hp &&
+        (tank.role != "assault" || !selected_scout || urgent_scout_contact);
     const bool burst_finish = close_fire && !escort && tank.skill_ready && duel.damage > 0 && nearest <= 2.2 &&
         close_fire->hp <= 2 * duel.damage && close_fire->reload > duel.impact + 3;
     const bool break_contact = urgent_scout_contact && duel.impact > 0 && duel.damage > 0;
     const bool break_pursuit = break_contact || (pursuer && !pursuer->shielded && duel.impact > 0 &&
+        !(tank.role == "assault" && pursuer->role == "scout" && !urgent_scout_contact) &&
         (!shot.impact || tower.shield > shot.impact) &&
         (heavy || pinned || quick_elimination || burst_finish || enemy_blocks_path(tank, waypoint) ||
          (tank.role != "assault" && tank.hp <= 48)));

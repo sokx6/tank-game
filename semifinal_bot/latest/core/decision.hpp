@@ -66,6 +66,23 @@ inline Json Bot::decide(const Json& message) {
             joining_volley = phase_priority = true;
             break;
         }
+        // When the enemy assault is already approaching our tower, let our
+        // scout pressure it before spending time chasing the enemy scout.
+        chase = pressure_close_assault(tank);
+        if (chase.target) break;
+        chase = protect_assault_from_scout(tank);
+        if (chase.target) break;
+        if (tick <= scout_support_return_until) {
+            if (!plan_tower_shot(tank.pos, false, true).impact &&
+                !nearby_firing_lane(tank, scout_lane)) {
+                if (!first_firing_bend(tank, scout_lane, true, true))
+                    scout_lane = towers[1 - side].pos;
+            } else {
+                scout_lane = tank.pos;
+            }
+            joining_volley = phase_priority = true;
+            break;
+        }
         if (scout_can_end_phase(tank, scout_lane) ||
             scout_replaces_runner(tank, siege_assault, scout_lane)) {
             joining_volley = phase_priority = true;
